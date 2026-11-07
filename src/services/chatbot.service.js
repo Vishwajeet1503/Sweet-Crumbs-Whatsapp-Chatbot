@@ -1,0 +1,317 @@
+const storage = require("./storage.service");
+const llm = require("./llm.service");
+const payment = require("./payment.service");
+const { flavours, price, SIZES, CATALOGUE } = require("./catalogue");
+const v = require("../utils/validation");
+
+const MAIN_MENU =
+  "Welcome to Sweet Crumbs! How can I help you today?\n[BUTTONS: Order now | Other Services]";
+const PAST_DATE =
+  "That date has passed. Please send a later date, for example 25/10/2026.";
+const norm = (t) =>
+  String(t || "")
+    .trim()
+    .toLowerCase();
+
+const priceLines = () =>
+  flavours()
+    .map(
+      (f) => `${f}: ` + SIZES.map((s) => `${s} ₹${CATALOGUE[f][s]}`).join(", "),
+    )
+    .join("\n");
+
+const rs = (n) => `₹${n}`;
+
+function summary(d) {
+  return (
+    `Please check your order:\nName: ${d.name}\nMobile: ${d.mobile}\nCake: ${d.flavour}, ${d.size} x ${d.qty}\nTotal: ${rs(d.total)}\n` +
+    `Date & Time: ${d.date} ${d.time}\nReceive: ${d.receive}` +
+    (d.address ? `\nAddress: ${d.address}` : "") +
+    (d.message ? `\nCake message: ${d.message}` : "") +
+    "\nShall I confirm?\n[BUTTONS: Yes, confirm | Cancel]"
+  );
+}
+
+// What to ask for each order state (used to start and to re-ask on wrong input)
+const PROMPTS = {
+  o_flavour: () =>
+    `Which cake would you like?\n[LIST: Choose a Cake | ${flavours().join(" | ")}]`,
+  o_size: () => `Which size?\n[BUTTONS: ${SIZES.join(" | ")}]`,
+  o_qty: () => "How many cakes? (1 to 10)",
+  o_name: () => "May I have your name?",
+  o_mobile: () => "Please send your 10-digit mobile number.",
+  o_date: () =>
+    "For which date do you need it? Please use dd/mm/yyyy, for example 25/10/2026.",
+  o_time: () => "At what time? Please include AM or PM, for example 5:30 PM.",
+  o_meridiem: () => "AM or PM?\n[BUTTONS: AM | PM]",
+  o_receive: () => "Pickup or delivery?\n[BUTTONS: Pickup | Delivery]",
+  o_address: () => "Please send your full delivery address.",
+  o_msg: () =>
+    "Any message to write on the cake? Type it, or tap Skip.\n[BUTTONS: Skip | Cancel]",
+};
+
+async function route(phone, text, t, s) {
+  const save = (state, draft = s.draft) =>
+    storage.saveSession(phone, { state, draft });
+
+  // ---- global commands ----
+  if (["human", "talk to shop owner", "support"].includes(t)) {
+    save("idle", {});
+    return "I can't send an automatic alert to the shop owner from here. Please contact the shop directly by phone or message, and mention your Order ID if you have one.\n[BUTTONS: Main menu | Place an Order]";
+  }
+  if (["menu", "main menu", "hi", "hello", "hey", "start"].includes(t)) {
+    save("idle", {});
+    return MAIN_MENU;
+  }
+  if (t === "cancel" && s.state.startsWith("o_")) {
+    save("idle", {});
+    return "Order selection cleared.\n[BUTTONS: Main menu | Place an Order]";
+  }
+
+  // Past-date guard works on any message containing a date
+  const dt = v.parseDate(text);
+  if (dt && (dt.past || !dt.valid) && s.state !== "idle")
+    return dt.valid
+      ? PAST_DATE
+      : "That date is not valid. Please use dd/mm/yyyy, for example 25/10/2026.";
+  if (dt && dt.past) return PAST_DATE;
+
+  // ---- menu options ----
+
+  if (t === "order now" || t === "place an order") {
+    save("o_flavour", {});
+    return PROMPTS.o_flavour();
+  }
+
+  if (t === "other services") {
+    return `What would you like to explore?\n[LIST: View Services | Browse Cakes | Check Prices | Track My Order | Request an Invoice | Payment Help | Delivery Information | Talk to Shop Owner]`;
+  }
+
+  if (t === "browse cakes") {
+    return `Our cakes:\n${flavours().join("\n")}\nSizes: ${SIZES.join(", ")}.\n[BUTTONS: Check Prices | Order now | Main menu]`;
+  }
+
+  if (t === "check prices") {
+    return `Prices:\n${priceLines()}\n[BUTTONS: Order now | Main menu]`;
+  }
+  if (t === "payment help") {
+    return "After you confirm an order, I send a secure payment link. Payment is checked by the shop owner, so your order shows Pending until it is verified. If a link fails, type HUMAN.\n[BUTTONS: Track My Order | Main menu]";
+  }
+  if (t === "delivery information") {
+    return "We offer both pickup and delivery. Choose one when you place your order and share your address for delivery. Delivery charges, if any, are confirmed by the shop owner.\n[BUTTONS: Place an Order | Main menu]";
+  }
+  if (t === "place an order") {
+    save("o_flavour", {});
+    return PROMPTS.o_flavour();
+  }
+  if (t === "track my order" || t === "request an invoice") {
+    save("x_id", { kind: t === "track my order" ? "track" : "invoice" });
+    return "Please send your Order ID (for example O-1001).";
+  }
+
+  // ---- stateful flows ----
+  const handler = flows[s.state];
+  if (handler) {
+    const r = await handler(phone, text, t, s, save);
+    if (r) return r;
+  }
+
+  // ---- unknown / free text -> LLM (small prompt) ----
+  const ans = await llm.ask(storage.getHistory(phone).slice(0, -1), text);
+  if (!ans)
+    return "Sorry, I'm having a temporary problem. Please send your message again in a minute, or type HUMAN to reach the shop owner.";
+  if (ans.startsWith("I'm not sure I follow")) return llm.UNCLEAR;
+  return `${ans}\n[BUTTONS: Main menu | Place an Order]`;
+}
+
+const flows = {
+  o_flavour(phone, text, t, s, save) {
+    const f = flavours().find((x) => norm(x) === t);
+    if (!f) return PROMPTS.o_flavour();
+    save("o_size", { ...s.draft, flavour: f });
+    return PROMPTS.o_size();
+  },
+  o_size(phone, text, t, s, save) {
+    const z = SIZES.find((x) => x === t);
+    if (!z) return PROMPTS.o_size();
+    save("o_qty", { ...s.draft, size: z });
+    return PROMPTS.o_qty();
+  },
+  o_qty(phone, text, t, s, save) {
+    const q = v.validQuantity(text);
+    if (!q.ok && q.reason === "range")
+      return "Sorry, I can take 1 to 10 cakes in one order. For bigger orders, please type HUMAN to reach the shop owner.\n[BUTTONS: Talk to Shop Owner | Cancel]";
+    if (!q.ok) return PROMPTS.o_qty();
+    const total = price(s.draft.flavour, s.draft.size) * q.n;
+    save("o_name", { ...s.draft, qty: q.n, total });
+    return PROMPTS.o_name();
+  },
+  o_name(phone, text, t, s, save) {
+    if (text.length < 2 || text.length > 60) return PROMPTS.o_name();
+    save("o_mobile", { ...s.draft, name: text });
+    return PROMPTS.o_mobile();
+  },
+  o_mobile(phone, text, t, s, save) {
+    const m = v.validMobile(text);
+    if (!m)
+      return "That does not look like a valid 10-digit mobile number. Please try again.";
+    save("o_date", { ...s.draft, mobile: m });
+    return PROMPTS.o_date();
+  },
+  o_date(phone, text, t, s, save) {
+    const d = v.parseDate(text);
+    if (!d) return PROMPTS.o_date();
+    save("o_time", { ...s.draft, date: d.display });
+    return PROMPTS.o_time();
+  },
+  o_time(phone, text, t, s, save) {
+    const tm = v.parseTime(text);
+    if (!tm) return PROMPTS.o_time();
+    if (tm.needsMeridiem) {
+      save("o_meridiem", {
+        ...s.draft,
+        pendingTime: `${tm.hour}:${String(tm.min).padStart(2, "0")}`,
+      });
+      return PROMPTS.o_meridiem();
+    }
+    save("o_receive", { ...s.draft, time: tm.display });
+    return PROMPTS.o_receive();
+  },
+  o_meridiem(phone, text, t, s, save) {
+    if (t !== "am" && t !== "pm") return PROMPTS.o_meridiem();
+    const { pendingTime, ...rest } = s.draft;
+    save("o_receive", { ...rest, time: `${pendingTime} ${t.toUpperCase()}` });
+    return PROMPTS.o_receive();
+  },
+  o_receive(phone, text, t, s, save) {
+    if (t === "pickup") {
+      save("o_msg", { ...s.draft, receive: "Pickup" });
+      return PROMPTS.o_msg();
+    }
+    if (t === "delivery") {
+      save("o_address", { ...s.draft, receive: "Delivery" });
+      return PROMPTS.o_address();
+    }
+    return PROMPTS.o_receive();
+  },
+  o_address(phone, text, t, s, save) {
+    if (text.length < 8) return "Please send a complete delivery address.";
+    save("o_msg", { ...s.draft, address: text });
+    return PROMPTS.o_msg();
+  },
+  o_msg(phone, text, t, s, save) {
+    const message = t === "skip" ? "" : text.slice(0, 60);
+    const d = { ...s.draft, message };
+    save("o_confirm", d);
+    return summary(d);
+  },
+  async o_confirm(phone, text, t, s, save) {
+    if (t !== "yes, confirm" && t !== "yes" && t !== "confirm")
+      return summary(s.draft);
+    const d = s.draft;
+    const info = {
+      phone,
+      flavour: d.flavour,
+      size: d.size,
+      qty: d.qty,
+      required_at: `${d.date} ${d.time}`,
+    };
+    const dup = storage.findRecentDuplicate(info);
+    save("idle", {});
+    if (dup)
+      return `This order is already placed as ${dup.order_id}. I have not created a second one.\n[BUTTONS: Track My Order | Main menu]`;
+    const order = storage.createOrder({
+      ...info,
+      name: d.name,
+      mobile: d.mobile,
+      total: d.total,
+      receive: d.receive,
+      address: d.address,
+      message: d.message,
+    });
+    const link = await payment.createPaymentLink(order);
+    if (!link.ok)
+      return `Your order ${order.order_id} is saved (Total ${rs(order.total)}), but I could not create the payment link right now. Please type HUMAN and the shop owner will help.\n[BUTTONS: Main menu | Talk to Shop Owner]`;
+    storage.setPaymentLink(order.order_id, link.url);
+    return (
+      `Order confirmed! Your Order ID is ${order.order_id}.\nTotal: ${rs(order.total)}\nPay here: ${link.url}\nPayment shows as Pending until the shop owner verifies it.` +
+      (link.test ? "\n(Test link - Razorpay keys not set)" : "") +
+      "\n[BUTTONS: Track My Order | Main menu]"
+    );
+  },
+
+  // ----- track / invoice / cancel -----
+  x_id(phone, text, t, s, save) {
+    const m = text.match(/O-\d+/i);
+    if (!m) return "Please send a valid Order ID, for example O-1001.";
+    save("x_mobile", { ...s.draft, orderId: m[0].toUpperCase() });
+    return "Please send the 10-digit mobile number used for this order.";
+  },
+  x_mobile(phone, text, t, s, save) {
+    const mob = v.validMobile(text);
+    const order = storage.getOrder(s.draft.orderId);
+    save("idle", {});
+    if (!mob || !order || order.mobile !== mob) {
+      return "I couldn't find an order matching that Order ID and mobile number.\n[BUTTONS: Main menu | Talk to Shop Owner]";
+    }
+    if (s.draft.kind === "invoice") {
+      return `INVOICE ${order.order_id}\nCustomer: ${order.name}\nItem: ${order.flavour}, ${order.size} x ${order.qty}\nTotal: ${rs(order.total)}\nPayment: ${order.payment_status}\nDate & Time: ${order.required_at}\nReceive: ${order.receive}\n[BUTTONS: Main menu | Track My Order]`;
+    }
+    const canCancel =
+      order.payment_status === "Pending" && order.order_status !== "Cancelled";
+    storage.saveSession(phone, {
+      state: "idle",
+      draft: { lastOrder: order.order_id },
+    });
+    return (
+      `Order ${order.order_id}\nOrder status: ${order.order_status}\nPayment: ${order.payment_status}\nDelivery: ${order.delivery_status}\nTotal: ${rs(order.total)}\n` +
+      (canCancel
+        ? "[BUTTONS: Cancel this order | Main menu]"
+        : "[BUTTONS: Main menu | Talk to Shop Owner]")
+    );
+  },
+  async cancel_confirm(phone, text, t, s, save) {
+    const id = s.draft.orderId;
+    if (t === "keep my order") {
+      save("idle", {});
+      return "Okay, your order is kept as it is.\n[BUTTONS: Main menu | Track My Order]";
+    }
+    if (t !== "yes, cancel it")
+      return `Do you want to cancel order ${id}?\n[BUTTONS: Yes, cancel it | Keep my order]`;
+    const order = storage.getOrder(id);
+    save("idle", {});
+    if (!order || order.payment_status !== "Pending")
+      return "This order can no longer be cancelled here. Please type HUMAN to reach the shop owner.";
+    storage.cancelOrder(id);
+    return `Order ${id} is cancelled.\n[BUTTONS: Main menu | Place an Order]`;
+  },
+};
+
+// "Cancel this order" button after tracking
+const origRoute = route;
+async function routeWithCancel(phone, text, t, s) {
+  if (t === "cancel this order" && s.draft && s.draft.lastOrder) {
+    storage.saveSession(phone, {
+      state: "cancel_confirm",
+      draft: { orderId: s.draft.lastOrder },
+    });
+    return `Do you want to cancel order ${s.draft.lastOrder}?\n[BUTTONS: Yes, cancel it | Keep my order]`;
+  }
+  return origRoute(phone, text, t, s);
+}
+
+async function handleMessage(phone, rawText) {
+  const text = String(rawText || "").trim();
+  const t = norm(text);
+  const s = storage.getSession(phone);
+  storage.addHistory(phone, "user", text);
+  const reply = await routeWithCancel(phone, text, t, s);
+  storage.addHistory(
+    phone,
+    "bot",
+    reply.replace(/\n?\[(BUTTONS|LIST):[^\]]*\]\s*$/i, ""),
+  );
+  return reply;
+}
+
+module.exports = { handle: handleMessage, MAIN_MENU, PAST_DATE };

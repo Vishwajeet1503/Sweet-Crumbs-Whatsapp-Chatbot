@@ -1,0 +1,182 @@
+
+const { config } = require("../config/env");
+const { verifySignature } = require("../utils/validation");
+const storage = require("../services/storage.service");
+const whatsapp = require("../services/whatsapp.service");
+const { handleText } = require("../handlers/text.handler");
+const { handleInteractive } = require("../handlers/interactive.handler");
+const { handleMedia } = require("../handlers/media.handler");
+const logger = require("../utils/logger");
+
+function verify(req, res) {
+  const {
+    "hub.mode": mode,
+    "hub.verify_token": token,
+    "hub.challenge": challenge,
+  } = req.query;
+
+  if (mode === "subscribe" && token && token === config.verifyToken) {
+    return res.status(200).send(String(challenge));
+  }
+
+  return res.sendStatus(403);
+}
+
+// Process each incoming WhatsApp message.
+async function processMessage(msg) {
+  logger.info("INCOMING WHATSAPP MESSAGE", {
+    id: msg.id,
+    from: msg.from,
+    type: msg.type,
+  });
+
+  // Prevent duplicate processing when Meta retries webhooks.
+  if (!storage.markSeen(msg.id)) {
+    logger.info("DUPLICATE MESSAGE IGNORED", {
+      id: msg.id,
+    });
+    return;
+  }
+
+  try {
+    if (msg.type === "text") {
+      // Normal incoming text messages.
+      await handleText(msg);
+
+    } else if (msg.type === "interactive") {
+      // Normal WhatsApp interactive buttons and lists.
+      await handleInteractive(msg);
+
+    } else if (msg.type === "button") {
+      // Template quick-reply buttons.
+      // Convert the selected button into a normal text message.
+      const buttonText = String(
+        msg.button?.text || msg.button?.payload || ""
+      ).trim();
+
+      if (buttonText) {
+        logger.info("TEMPLATE BUTTON SELECTED", {
+          id: msg.id,
+          from: msg.from,
+          button: buttonText,
+        });
+
+        await handleText({
+          ...msg,
+          type: "text",
+          text: {
+            body: buttonText,
+          },
+        });
+      } else {
+        logger.warn("TEMPLATE BUTTON MESSAGE HAS NO TEXT OR PAYLOAD", {
+          id: msg.id,
+          from: msg.from,
+        });
+
+        await whatsapp.sendReply(msg.from, whatsapp.FALLBACK);
+      }
+
+    } else {
+      // Images, audio, documents and other media.
+      await handleMedia(msg);
+    }
+
+    logger.info("CHATBOT REPLY PROCESSED", {
+      id: msg.id,
+      from: msg.from,
+      type: msg.type,
+    });
+
+  } catch (error) {
+    logger.error("MESSAGE PROCESSING FAILED", {
+      id: msg.id,
+      from: msg.from,
+      type: msg.type,
+      error: error.message,
+      stack: error.stack,
+    });
+
+    try {
+      await whatsapp.sendReply(msg.from, whatsapp.FALLBACK);
+    } catch (sendError) {
+      logger.error("FALLBACK REPLY FAILED", {
+        id: msg.id,
+        error: sendError.message,
+      });
+    }
+  }
+}
+
+// Receive webhook events from Meta.
+async function receive(req, res) {
+  if (config.requireSignature) {
+    const signature = req.get("x-hub-signature-256");
+
+    if (!verifySignature(req.rawBody, signature, config.appSecret)) {
+      logger.error("WEBHOOK SIGNATURE VERIFICATION FAILED", {
+        signaturePresent: Boolean(signature),
+        rawBodyPresent: Boolean(req.rawBody),
+        appSecretConfigured: Boolean(config.appSecret),
+      });
+
+      return res.sendStatus(401);
+    }
+  }
+
+  const body = req.body || {};
+
+  const messages = (body.entry || []).flatMap((entry) =>
+    (entry.changes || []).flatMap(
+      (change) => change.value?.messages || []
+    )
+  );
+
+  logger.info("WEBHOOK RECEIVED", {
+    object: body.object,
+    incomingMessages: messages.length,
+  });
+
+  // Acknowledge Meta immediately to prevent webhook retries.
+  res.sendStatus(200);
+
+  if (body.object !== "whatsapp_business_account") {
+    return;
+  }
+
+  const jobs = [];
+
+  for (const entry of body.entry || []) {
+    for (const change of entry.changes || []) {
+      const value = change.value || {};
+
+      // Record message delivery/read status updates.
+      for (const status of value.statuses || []) {
+        try {
+          storage.recordStatus(status.id, status.status);
+        } catch (error) {
+          logger.error("STATUS RECORDING FAILED", {
+            id: status.id,
+            status: status.status,
+            error: error.message,
+          });
+        }
+      }
+
+      // Process incoming customer messages.
+      for (const msg of value.messages || []) {
+        jobs.push(processMessage(msg));
+      }
+    }
+  }
+
+  await Promise.all(jobs);
+
+  req.app.emit("processed");
+}
+
+module.exports = {
+  verify,
+  receive,
+  processMessage,
+};
