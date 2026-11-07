@@ -1,30 +1,49 @@
-const express = require('express');
-const { config, missing } = require('./config/env');
-const storage = require('./services/storage.service');
-const webhookRoutes = require('./routes/webhook.routes');
-const adminRoutes = require('./routes/admin.routes');
-const logger = require('./utils/logger');
+const express = require("express");
+const { config, missing } = require("./config/env");
+const storage = require("./services/storage.service");
+const webhookRoutes = require("./routes/webhook.routes");
+const adminRoutes = require("./routes/admin.routes");
+const logger = require("./utils/logger");
 
 function createApp() {
   const app = express();
   // Keep the raw body: the signature is calculated on the exact bytes Meta sent.
-  app.use(express.json({ limit: '1mb', verify: (req, _res, buf) => { req.rawBody = buf; } }));
-  app.get('/health', (_req, res) => {
+  app.use(
+    express.json({
+      limit: "1mb",
+      verify: (req, _res, buf) => {
+        req.rawBody = buf;
+      },
+    }),
+  );
+  app.get("/health", (_req, res) => {
     const database = storage.healthCheck();
     const ok = Boolean(database);
-    res.status(ok ? 200 : 503).json({ ok, checks: { database: ok ? 'ok' : 'unavailable' } });
+    res
+      .status(ok ? 200 : 503)
+      .json({ ok, checks: { database: ok ? "ok" : "unavailable" } });
   });
-  app.use('/webhook', webhookRoutes);
-  app.use('/admin', adminRoutes);
-  app.use((err, _req, res, _next) => { logger.error('http error', { error: err.message }); res.sendStatus(400); });
+  app.use("/webhook", webhookRoutes);
+  app.use("/admin", adminRoutes);
+  app.use((err, _req, res, _next) => {
+    logger.error("http error", { error: err.message });
+    res.sendStatus(400);
+  });
   return app;
 }
 
 if (require.main === module) {
   const m = missing();
-  if (m.length) { console.error('Missing in .env: ' + m.join(', ')); process.exit(1); }
+  if (m.length) {
+    console.error("Missing in .env: " + m.join(", "));
+    process.exit(1);
+  }
   storage.init();
-  createApp().listen(config.port, () => logger.info(`Listening on http://localhost:${config.port}`));
+  createApp().listen(config.port, () =>
+    logger.info(`Listening on http://localhost:${config.port}`),
+  );
 }
 
-module.exports = { createApp };
+const app = createApp();
+
+module.exports = app;
