@@ -1,0 +1,265 @@
+const { Pool } = require("pg");
+const { config } = require("../config/env");
+
+if (!config.databaseUrl) {
+  throw new Error("DATABASE_URL is not configured");
+}
+
+const pool = new Pool({
+  connectionString: config.databaseUrl,
+  ssl: { rejectUnauthorized: false },
+  max: 5,
+  idleTimeoutMillis: 30000,
+  connectionTimeoutMillis: 10000,
+});
+
+let initPromise;
+
+async function init() {
+  if (!initPromise) {
+    initPromise = (async () => {
+      await pool.query(`
+        CREATE TABLE IF NOT EXISTS seen_messages (
+          id TEXT PRIMARY KEY,
+          at BIGINT
+        );
+
+        CREATE TABLE IF NOT EXISTS sessions (
+          phone TEXT PRIMARY KEY,
+          data JSONB
+        );
+
+        CREATE TABLE IF NOT EXISTS history (
+          id BIGSERIAL PRIMARY KEY,
+          phone TEXT,
+          role TEXT,
+          text TEXT
+        );
+
+        CREATE TABLE IF NOT EXISTS message_status (
+          id TEXT,
+          status TEXT,
+          at BIGINT
+        );
+
+        CREATE TABLE IF NOT EXISTS orders (
+          n BIGSERIAL PRIMARY KEY,
+          order_id TEXT UNIQUE,
+          phone TEXT,
+          name TEXT,
+          mobile TEXT,
+          flavour TEXT,
+          size TEXT,
+          qty INTEGER,
+          total INTEGER,
+          payment_status TEXT,
+          payment_link TEXT,
+          order_status TEXT,
+          delivery_status TEXT,
+          required_at TEXT,
+          receive TEXT,
+          address TEXT,
+          message TEXT,
+          created_at TEXT
+        );
+      `);
+    })();
+  }
+  return initPromise;
+}
+
+async function query(sql, values = []) {
+  await init();
+  return pool.query(sql, values);
+}
+
+async function markSeen(id) {
+  if (!id) return true;
+
+  const result = await query(
+    `INSERT INTO seen_messages (id, at)
+     VALUES ($1, $2)
+     ON CONFLICT (id) DO NOTHING`,
+    [id, Date.now()]
+  );
+
+  await query(
+    "DELETE FROM seen_messages WHERE at < $1",
+    [Date.now() - 7 * 24 * 60 * 60 * 1000]
+  );
+
+  return result.rowCount === 1;
+}
+
+async function getSession(phone) {
+  const result = await query(
+    "SELECT data FROM sessions WHERE phone = $1",
+    [phone]
+  );
+
+  return result.rows[0]?.data || { state: "idle", draft: {} };
+}
+
+async function saveSession(phone, session) {
+  await query(
+    `INSERT INTO sessions (phone, data)
+     VALUES ($1, $2)
+     ON CONFLICT (phone)
+     DO UPDATE SET data = EXCLUDED.data`,
+    [phone, JSON.stringify(session)]
+  );
+}
+
+async function addHistory(phone, role, text, keep = 6) {
+  await query(
+    "INSERT INTO history (phone, role, text) VALUES ($1, $2, $3)",
+    [phone, role, String(text).slice(0, 500)]
+  );
+
+  await query(
+    `DELETE FROM history
+     WHERE phone = $1 AND id NOT IN (
+       SELECT id FROM history
+       WHERE phone = $1
+       ORDER BY id DESC LIMIT $2
+     )`,
+    [phone, keep]
+  );
+}
+
+async function getHistory(phone) {
+  const result = await query(
+    "SELECT role, text FROM history WHERE phone = $1 ORDER BY id",
+    [phone]
+  );
+  return result.rows;
+}
+
+async function recordStatus(id, status) {
+  await query(
+    "INSERT INTO message_status (id, status, at) VALUES ($1, $2, $3)",
+    [id, status, Date.now()]
+  );
+}
+
+async function createOrder(o) {
+  const client = await pool.connect();
+
+  try {
+    await client.query("BEGIN");
+
+    const result = await client.query(
+      `INSERT INTO orders (
+        phone, name, mobile, flavour, size, qty, total,
+        payment_status, payment_link, order_status, delivery_status,
+        required_at, receive, address, message, created_at
+      )
+      VALUES ($1,$2,$3,$4,$5,$6,$7,'Pending','','Confirmed',
+        'Not Dispatched',$8,$9,$10,$11,$12)
+      RETURNING n`,
+      [
+        o.phone, o.name, o.mobile, o.flavour, o.size, o.qty,
+        o.total, o.required_at, o.receive, o.address || "",
+        o.message || "", new Date().toISOString()
+      ]
+    );
+
+    const n = Number(result.rows[0].n);
+    const orderId = `O-${1000 + n}`;
+
+    await client.query(
+      "UPDATE orders SET order_id = $1 WHERE n = $2",
+      [orderId, n]
+    );
+
+    await client.query("COMMIT");
+    return await getOrder(orderId);
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+async function getOrder(orderId) {
+  const result = await query(
+    "SELECT * FROM orders WHERE order_id = $1",
+    [String(orderId).toUpperCase()]
+  );
+  return result.rows[0] || null;
+}
+
+async function setPaymentLink(orderId, link) {
+  await query(
+    "UPDATE orders SET payment_link = $1 WHERE order_id = $2",
+    [link, orderId]
+  );
+}
+
+async function setPaymentStatus(orderId, status) {
+  await query(
+    "UPDATE orders SET payment_status = $1 WHERE order_id = $2",
+    [status, orderId]
+  );
+}
+
+async function cancelOrder(orderId) {
+  await query(
+    `UPDATE orders
+     SET order_status = 'Cancelled',
+         delivery_status = 'Cancelled'
+     WHERE order_id = $1`,
+    [orderId]
+  );
+}
+
+async function findRecentDuplicate(o) {
+  const result = await query(
+    `SELECT * FROM orders
+     WHERE phone = $1 AND flavour = $2 AND size = $3
+     AND qty = $4 AND required_at = $5
+     AND order_status != 'Cancelled'
+     AND created_at > $6
+     LIMIT 1`,
+    [
+      o.phone, o.flavour, o.size, o.qty, o.required_at,
+      new Date(Date.now() - 10 * 60 * 1000).toISOString()
+    ]
+  );
+
+  return result.rows[0] || null;
+}
+
+async function listCustomers() {
+  const result = await query(
+    `SELECT phone, MAX(name) AS name, MAX(mobile) AS mobile,
+     COUNT(*) AS order_count, MAX(created_at) AS last_order_at
+     FROM orders
+     WHERE phone IS NOT NULL AND phone != ''
+     GROUP BY phone
+     ORDER BY last_order_at DESC`
+  );
+  return result.rows;
+}
+
+async function healthCheck() {
+  try {
+    await query("SELECT 1");
+    return true;
+  } catch (error) {
+    console.error("DATABASE HEALTH CHECK FAILED:", error.message);
+    return false;
+  }
+}
+
+async function close() {
+  await pool.end();
+}
+
+module.exports = {
+  init, close, healthCheck, markSeen, getSession, saveSession,
+  addHistory, getHistory, recordStatus, createOrder, getOrder,
+  setPaymentLink, setPaymentStatus, cancelOrder,
+  findRecentDuplicate, listCustomers
+};

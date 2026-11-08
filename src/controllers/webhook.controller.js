@@ -1,4 +1,3 @@
-
 const { config } = require("../config/env");
 const { verifySignature } = require("../utils/validation");
 const storage = require("../services/storage.service");
@@ -31,7 +30,7 @@ async function processMessage(msg) {
   });
 
   // Prevent duplicate processing when Meta retries webhooks.
-  if (!storage.markSeen(msg.id)) {
+  if (!(await storage.markSeen(msg.id))) {
     logger.info("DUPLICATE MESSAGE IGNORED", {
       id: msg.id,
     });
@@ -42,16 +41,14 @@ async function processMessage(msg) {
     if (msg.type === "text") {
       // Normal incoming text messages.
       await handleText(msg);
-
     } else if (msg.type === "interactive") {
       // Normal WhatsApp interactive buttons and lists.
       await handleInteractive(msg);
-
     } else if (msg.type === "button") {
       // Template quick-reply buttons.
       // Convert the selected button into a normal text message.
       const buttonText = String(
-        msg.button?.text || msg.button?.payload || ""
+        msg.button?.text || msg.button?.payload || "",
       ).trim();
 
       if (buttonText) {
@@ -76,7 +73,6 @@ async function processMessage(msg) {
 
         await whatsapp.sendReply(msg.from, whatsapp.FALLBACK);
       }
-
     } else {
       // Images, audio, documents and other media.
       await handleMedia(msg);
@@ -87,7 +83,6 @@ async function processMessage(msg) {
       from: msg.from,
       type: msg.type,
     });
-
   } catch (error) {
     logger.error("MESSAGE PROCESSING FAILED", {
       id: msg.id,
@@ -127,9 +122,7 @@ async function receive(req, res) {
   const body = req.body || {};
 
   const messages = (body.entry || []).flatMap((entry) =>
-    (entry.changes || []).flatMap(
-      (change) => change.value?.messages || []
-    )
+    (entry.changes || []).flatMap((change) => change.value?.messages || []),
   );
 
   logger.info("WEBHOOK RECEIVED", {
@@ -153,7 +146,7 @@ async function receive(req, res) {
       // Record message delivery/read status updates.
       for (const status of value.statuses || []) {
         try {
-          storage.recordStatus(status.id, status.status);
+          await storage.recordStatus(status.id, status.status);
         } catch (error) {
           logger.error("STATUS RECORDING FAILED", {
             id: status.id,

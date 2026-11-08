@@ -16,13 +16,17 @@ function createApp() {
       },
     }),
   );
-  app.get("/health", (_req, res) => {
-    const database = storage.healthCheck();
-    const ok = Boolean(database);
-    res
-      .status(ok ? 200 : 503)
-      .json({ ok, checks: { database: ok ? "ok" : "unavailable" } });
+app.get("/health", async (_req, res) => {
+  const database = await storage.healthCheck();
+  const ok = Boolean(database);
+
+  res.status(ok ? 200 : 503).json({
+    ok,
+    checks: {
+      database: ok ? "ok" : "unavailable"
+    }
   });
+});
   app.use("/webhook", webhookRoutes);
   app.use("/admin", adminRoutes);
   app.use((err, _req, res, _next) => {
@@ -34,16 +38,27 @@ function createApp() {
 
 if (require.main === module) {
   const m = missing();
+
   if (m.length) {
     console.error("Missing in .env: " + m.join(", "));
     process.exit(1);
   }
-  storage.init();
-  createApp().listen(config.port, () =>
-    logger.info(`Listening on http://localhost:${config.port}`),
-  );
+
+  storage.init()
+    .then(() => {
+      createApp().listen(config.port, () =>
+        logger.info(`Listening on http://localhost:${config.port}`)
+      );
+    })
+    .catch((error) => {
+      logger.error("Database initialization failed", {
+        error: error.message
+      });
+      process.exit(1);
+    });
 }
 
 const app = createApp();
 
 module.exports = app;
+module.exports.createApp = createApp;

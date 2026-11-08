@@ -22,6 +22,7 @@ const config = {
     keySecret: process.env.RAZORPAY_KEY_SECRET || '',
   },
   dbPath: process.env.DB_PATH || './data/chatbot.db',
+  databaseUrl: process.env.DATABASE_URL || "",
 };
 
 function missing() {

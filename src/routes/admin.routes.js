@@ -35,8 +35,15 @@ function validateTemplate(req, res) {
   }
   return { templateName, language, bodyParams };
 }
-router.get('/customers', (_req, res) => {
-  res.json({ customers: storage.listCustomers(), note: 'Customers are derived from existing orders; this list does not prove marketing opt-in.' });
+router.get('/customers', async (_req, res, next) => {
+  try {
+    res.json({
+      customers: await storage.listCustomers(),
+      note: 'Customers are derived from existing orders; this list does not prove marketing opt-in.'
+    });
+  } catch (error) {
+    next(error);
+  }
 });
 router.post('/messages/send', async (req, res) => {
   const t = validateTemplate(req, res); if (!t) return;

@@ -1,4 +1,5 @@
 process.env.NODE_ENV = 'test';
+process.env.DB_DRIVER = 'sqlite';
 process.env.DB_PATH = ':memory:';
 process.env.META_ACCESS_TOKEN = 'test_token';
 process.env.PHONE_NUMBER_ID = '123456';

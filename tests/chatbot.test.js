@@ -132,7 +132,7 @@ test("payment links are not faked in production without Razorpay credentials", a
   }
 });
 
-test("customer list is derived from placed orders", () => {
-  const customers = storage.listCustomers();
+test("customer list is derived from placed orders", async () => {
+  const customers = await storage.listCustomers();
   assert.ok(customers.some((c) => c.phone === P));
 });

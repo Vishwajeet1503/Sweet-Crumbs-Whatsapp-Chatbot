@@ -51,20 +51,20 @@ const PROMPTS = {
 };
 
 async function route(phone, text, t, s) {
-  const save = (state, draft = s.draft) =>
-    storage.saveSession(phone, { state, draft });
+  const save = async (state, draft = s.draft) =>
+    await storage.saveSession(phone, { state, draft });
 
   // ---- global commands ----
   if (["human", "talk to shop owner", "support"].includes(t)) {
-    save("idle", {});
+    await save("idle", {});
     return "I can't send an automatic alert to the shop owner from here. Please contact the shop directly by phone or message, and mention your Order ID if you have one.\n[BUTTONS: Main menu | Place an Order]";
   }
   if (["menu", "main menu", "hi", "hello", "hey", "start"].includes(t)) {
-    save("idle", {});
+    await save("idle", {});
     return MAIN_MENU;
   }
   if (t === "cancel" && s.state.startsWith("o_")) {
-    save("idle", {});
+    await save("idle", {});
     return "Order selection cleared.\n[BUTTONS: Main menu | Place an Order]";
   }
 
@@ -79,7 +79,7 @@ async function route(phone, text, t, s) {
   // ---- menu options ----
 
   if (t === "order now" || t === "place an order") {
-    save("o_flavour", {});
+    await save("o_flavour", {});
     return PROMPTS.o_flavour();
   }
 
@@ -101,11 +101,11 @@ async function route(phone, text, t, s) {
     return "We offer both pickup and delivery. Choose one when you place your order and share your address for delivery. Delivery charges, if any, are confirmed by the shop owner.\n[BUTTONS: Place an Order | Main menu]";
   }
   if (t === "place an order") {
-    save("o_flavour", {});
+    await save("o_flavour", {});
     return PROMPTS.o_flavour();
   }
   if (t === "track my order" || t === "request an invoice") {
-    save("x_id", { kind: t === "track my order" ? "track" : "invoice" });
+    await save("x_id", { kind: t === "track my order" ? "track" : "invoice" });
     return "Please send your Order ID (for example O-1001).";
   }
 
@@ -117,7 +117,8 @@ async function route(phone, text, t, s) {
   }
 
   // ---- unknown / free text -> LLM (small prompt) ----
-  const ans = await llm.ask(storage.getHistory(phone).slice(0, -1), text);
+  const history = await storage.getHistory(phone);
+  const ans = await llm.ask(history.slice(0, -1), text);
   if (!ans)
     return "Sorry, I'm having a temporary problem. Please send your message again in a minute, or type HUMAN to reach the shop owner.";
   if (ans.startsWith("I'm not sure I follow")) return llm.UNCLEAR;
@@ -125,84 +126,87 @@ async function route(phone, text, t, s) {
 }
 
 const flows = {
-  o_flavour(phone, text, t, s, save) {
+  async o_flavour(phone, text, t, s, save) {
     const f = flavours().find((x) => norm(x) === t);
     if (!f) return PROMPTS.o_flavour();
-    save("o_size", { ...s.draft, flavour: f });
+    await save("o_size", { ...s.draft, flavour: f });
     return PROMPTS.o_size();
   },
-  o_size(phone, text, t, s, save) {
+  async o_size(phone, text, t, s, save) {
     const z = SIZES.find((x) => x === t);
     if (!z) return PROMPTS.o_size();
-    save("o_qty", { ...s.draft, size: z });
+    await save("o_qty", { ...s.draft, size: z });
     return PROMPTS.o_qty();
   },
-  o_qty(phone, text, t, s, save) {
+  async o_qty(phone, text, t, s, save) {
     const q = v.validQuantity(text);
     if (!q.ok && q.reason === "range")
       return "Sorry, I can take 1 to 10 cakes in one order. For bigger orders, please type HUMAN to reach the shop owner.\n[BUTTONS: Talk to Shop Owner | Cancel]";
     if (!q.ok) return PROMPTS.o_qty();
     const total = price(s.draft.flavour, s.draft.size) * q.n;
-    save("o_name", { ...s.draft, qty: q.n, total });
+    await save("o_name", { ...s.draft, qty: q.n, total });
     return PROMPTS.o_name();
   },
-  o_name(phone, text, t, s, save) {
+  async o_name(phone, text, t, s, save) {
     if (text.length < 2 || text.length > 60) return PROMPTS.o_name();
-    save("o_mobile", { ...s.draft, name: text });
+    await save("o_mobile", { ...s.draft, name: text });
     return PROMPTS.o_mobile();
   },
-  o_mobile(phone, text, t, s, save) {
+  async o_mobile(phone, text, t, s, save) {
     const m = v.validMobile(text);
     if (!m)
       return "That does not look like a valid 10-digit mobile number. Please try again.";
-    save("o_date", { ...s.draft, mobile: m });
+    await save("o_date", { ...s.draft, mobile: m });
     return PROMPTS.o_date();
   },
-  o_date(phone, text, t, s, save) {
+  async o_date(phone, text, t, s, save) {
     const d = v.parseDate(text);
     if (!d) return PROMPTS.o_date();
-    save("o_time", { ...s.draft, date: d.display });
+    await save("o_time", { ...s.draft, date: d.display });
     return PROMPTS.o_time();
   },
-  o_time(phone, text, t, s, save) {
+  async o_time(phone, text, t, s, save) {
     const tm = v.parseTime(text);
     if (!tm) return PROMPTS.o_time();
     if (tm.needsMeridiem) {
-      save("o_meridiem", {
+      await save("o_meridiem", {
         ...s.draft,
         pendingTime: `${tm.hour}:${String(tm.min).padStart(2, "0")}`,
       });
       return PROMPTS.o_meridiem();
     }
-    save("o_receive", { ...s.draft, time: tm.display });
+    await save("o_receive", { ...s.draft, time: tm.display });
     return PROMPTS.o_receive();
   },
-  o_meridiem(phone, text, t, s, save) {
+  async o_meridiem(phone, text, t, s, save) {
     if (t !== "am" && t !== "pm") return PROMPTS.o_meridiem();
     const { pendingTime, ...rest } = s.draft;
-    save("o_receive", { ...rest, time: `${pendingTime} ${t.toUpperCase()}` });
+    await save("o_receive", {
+      ...rest,
+      time: `${pendingTime} ${t.toUpperCase()}`,
+    });
     return PROMPTS.o_receive();
   },
-  o_receive(phone, text, t, s, save) {
+  async o_receive(phone, text, t, s, save) {
     if (t === "pickup") {
-      save("o_msg", { ...s.draft, receive: "Pickup" });
+      await save("o_msg", { ...s.draft, receive: "Pickup" });
       return PROMPTS.o_msg();
     }
     if (t === "delivery") {
-      save("o_address", { ...s.draft, receive: "Delivery" });
+      await save("o_address", { ...s.draft, receive: "Delivery" });
       return PROMPTS.o_address();
     }
     return PROMPTS.o_receive();
   },
-  o_address(phone, text, t, s, save) {
+  async o_address(phone, text, t, s, save) {
     if (text.length < 8) return "Please send a complete delivery address.";
-    save("o_msg", { ...s.draft, address: text });
+    await save("o_msg", { ...s.draft, address: text });
     return PROMPTS.o_msg();
   },
-  o_msg(phone, text, t, s, save) {
+  async o_msg(phone, text, t, s, save) {
     const message = t === "skip" ? "" : text.slice(0, 60);
     const d = { ...s.draft, message };
-    save("o_confirm", d);
+    await save("o_confirm", d);
     return summary(d);
   },
   async o_confirm(phone, text, t, s, save) {
@@ -216,11 +220,11 @@ const flows = {
       qty: d.qty,
       required_at: `${d.date} ${d.time}`,
     };
-    const dup = storage.findRecentDuplicate(info);
-    save("idle", {});
+    const dup = await storage.findRecentDuplicate(info);
+    await save("idle", {});
     if (dup)
       return `This order is already placed as ${dup.order_id}. I have not created a second one.\n[BUTTONS: Track My Order | Main menu]`;
-    const order = storage.createOrder({
+    const order = await storage.createOrder({
       ...info,
       name: d.name,
       mobile: d.mobile,
@@ -232,7 +236,7 @@ const flows = {
     const link = await payment.createPaymentLink(order);
     if (!link.ok)
       return `Your order ${order.order_id} is saved (Total ${rs(order.total)}), but I could not create the payment link right now. Please type HUMAN and the shop owner will help.\n[BUTTONS: Main menu | Talk to Shop Owner]`;
-    storage.setPaymentLink(order.order_id, link.url);
+    await storage.setPaymentLink(order.order_id, link.url);
     return (
       `Order confirmed! Your Order ID is ${order.order_id}.\nTotal: ${rs(order.total)}\nPay here: ${link.url}\nPayment shows as Pending until the shop owner verifies it.` +
       (link.test ? "\n(Test link - Razorpay keys not set)" : "") +
@@ -241,16 +245,21 @@ const flows = {
   },
 
   // ----- track / invoice / cancel -----
-  x_id(phone, text, t, s, save) {
+  async x_id(phone, text, t, s, save) {
     const m = text.match(/O-\d+/i);
-    if (!m) return "Please send a valid Order ID, for example O-1001.";
-    save("x_mobile", { ...s.draft, orderId: m[0].toUpperCase() });
+    if (!m) {
+      return "Please send a valid Order ID, for example O-1001.";
+    }
+    await save("x_mobile", {
+      ...s.draft,
+      orderId: m[0].toUpperCase(),
+    });
     return "Please send the 10-digit mobile number used for this order.";
   },
-  x_mobile(phone, text, t, s, save) {
+  async x_mobile(phone, text, t, s, save) {
     const mob = v.validMobile(text);
-    const order = storage.getOrder(s.draft.orderId);
-    save("idle", {});
+    const order = await storage.getOrder(s.draft.orderId);
+    await save("idle", {});
     if (!mob || !order || order.mobile !== mob) {
       return "I couldn't find an order matching that Order ID and mobile number.\n[BUTTONS: Main menu | Talk to Shop Owner]";
     }
@@ -259,7 +268,7 @@ const flows = {
     }
     const canCancel =
       order.payment_status === "Pending" && order.order_status !== "Cancelled";
-    storage.saveSession(phone, {
+    await storage.saveSession(phone, {
       state: "idle",
       draft: { lastOrder: order.order_id },
     });
@@ -273,16 +282,16 @@ const flows = {
   async cancel_confirm(phone, text, t, s, save) {
     const id = s.draft.orderId;
     if (t === "keep my order") {
-      save("idle", {});
+      await save("idle", {});
       return "Okay, your order is kept as it is.\n[BUTTONS: Main menu | Track My Order]";
     }
     if (t !== "yes, cancel it")
       return `Do you want to cancel order ${id}?\n[BUTTONS: Yes, cancel it | Keep my order]`;
-    const order = storage.getOrder(id);
-    save("idle", {});
+    const order = await storage.getOrder(id);
+    await save("idle", {});
     if (!order || order.payment_status !== "Pending")
       return "This order can no longer be cancelled here. Please type HUMAN to reach the shop owner.";
-    storage.cancelOrder(id);
+    await storage.cancelOrder(id);
     return `Order ${id} is cancelled.\n[BUTTONS: Main menu | Place an Order]`;
   },
 };
@@ -291,7 +300,7 @@ const flows = {
 const origRoute = route;
 async function routeWithCancel(phone, text, t, s) {
   if (t === "cancel this order" && s.draft && s.draft.lastOrder) {
-    storage.saveSession(phone, {
+    await storage.saveSession(phone, {
       state: "cancel_confirm",
       draft: { orderId: s.draft.lastOrder },
     });
@@ -303,10 +312,10 @@ async function routeWithCancel(phone, text, t, s) {
 async function handleMessage(phone, rawText) {
   const text = String(rawText || "").trim();
   const t = norm(text);
-  const s = storage.getSession(phone);
-  storage.addHistory(phone, "user", text);
+  const s = await storage.getSession(phone);
+  await storage.addHistory(phone, "user", text);
   const reply = await routeWithCancel(phone, text, t, s);
-  storage.addHistory(
+  await storage.addHistory(
     phone,
     "bot",
     reply.replace(/\n?\[(BUTTONS|LIST):[^\]]*\]\s*$/i, ""),
