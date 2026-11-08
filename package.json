@@ -3,7 +3,9 @@
   "version": "1.0.0",
   "description": "Sweet Crumbs WhatsApp AI chatbot (Node.js + Express + WhatsApp Cloud API)",
   "main": "src/server.js",
-  "engines": { "node": ">=22.5.0" },
+  "engines": {
+    "node": ">=22.5.0"
+  },
   "scripts": {
     "start": "node --disable-warning=ExperimentalWarning src/server.js",
     "dev": "node --disable-warning=ExperimentalWarning --watch src/server.js",
@@ -11,7 +13,8 @@
   },
   "dependencies": {
     "dotenv": "^16.4.5",
-    "express": "^4.21.2"
+    "express": "^4.21.2",
+    "pg": "^8.23.1"
   },
   "license": "MIT"
 }
