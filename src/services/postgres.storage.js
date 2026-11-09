@@ -63,7 +63,10 @@ async function init() {
           created_at TEXT
         );
       `);
-    })();
+    })().catch((error) => {
+      initPromise = null;
+      throw error;
+    });
   }
   return initPromise;
 }
@@ -80,22 +83,20 @@ async function markSeen(id) {
     `INSERT INTO seen_messages (id, at)
      VALUES ($1, $2)
      ON CONFLICT (id) DO NOTHING`,
-    [id, Date.now()]
+    [id, Date.now()],
   );
 
-  await query(
-    "DELETE FROM seen_messages WHERE at < $1",
-    [Date.now() - 7 * 24 * 60 * 60 * 1000]
-  );
+  await query("DELETE FROM seen_messages WHERE at < $1", [
+    Date.now() - 7 * 24 * 60 * 60 * 1000,
+  ]);
 
   return result.rowCount === 1;
 }
 
 async function getSession(phone) {
-  const result = await query(
-    "SELECT data FROM sessions WHERE phone = $1",
-    [phone]
-  );
+  const result = await query("SELECT data FROM sessions WHERE phone = $1", [
+    phone,
+  ]);
 
   return result.rows[0]?.data || { state: "idle", draft: {} };
 }
@@ -106,15 +107,16 @@ async function saveSession(phone, session) {
      VALUES ($1, $2)
      ON CONFLICT (phone)
      DO UPDATE SET data = EXCLUDED.data`,
-    [phone, JSON.stringify(session)]
+    [phone, JSON.stringify(session)],
   );
 }
 
 async function addHistory(phone, role, text, keep = 6) {
-  await query(
-    "INSERT INTO history (phone, role, text) VALUES ($1, $2, $3)",
-    [phone, role, String(text).slice(0, 500)]
-  );
+  await query("INSERT INTO history (phone, role, text) VALUES ($1, $2, $3)", [
+    phone,
+    role,
+    String(text).slice(0, 500),
+  ]);
 
   await query(
     `DELETE FROM history
@@ -123,14 +125,14 @@ async function addHistory(phone, role, text, keep = 6) {
        WHERE phone = $1
        ORDER BY id DESC LIMIT $2
      )`,
-    [phone, keep]
+    [phone, keep],
   );
 }
 
 async function getHistory(phone) {
   const result = await query(
     "SELECT role, text FROM history WHERE phone = $1 ORDER BY id",
-    [phone]
+    [phone],
   );
   return result.rows;
 }
@@ -138,11 +140,12 @@ async function getHistory(phone) {
 async function recordStatus(id, status) {
   await query(
     "INSERT INTO message_status (id, status, at) VALUES ($1, $2, $3)",
-    [id, status, Date.now()]
+    [id, status, Date.now()],
   );
 }
 
 async function createOrder(o) {
+  await init();
   const client = await pool.connect();
 
   try {
@@ -158,19 +161,28 @@ async function createOrder(o) {
         'Not Dispatched',$8,$9,$10,$11,$12)
       RETURNING n`,
       [
-        o.phone, o.name, o.mobile, o.flavour, o.size, o.qty,
-        o.total, o.required_at, o.receive, o.address || "",
-        o.message || "", new Date().toISOString()
-      ]
+        o.phone,
+        o.name,
+        o.mobile,
+        o.flavour,
+        o.size,
+        o.qty,
+        o.total,
+        o.required_at,
+        o.receive,
+        o.address || "",
+        o.message || "",
+        new Date().toISOString(),
+      ],
     );
 
     const n = Number(result.rows[0].n);
     const orderId = `O-${1000 + n}`;
 
-    await client.query(
-      "UPDATE orders SET order_id = $1 WHERE n = $2",
-      [orderId, n]
-    );
+    await client.query("UPDATE orders SET order_id = $1 WHERE n = $2", [
+      orderId,
+      n,
+    ]);
 
     await client.query("COMMIT");
     return await getOrder(orderId);
@@ -183,25 +195,24 @@ async function createOrder(o) {
 }
 
 async function getOrder(orderId) {
-  const result = await query(
-    "SELECT * FROM orders WHERE order_id = $1",
-    [String(orderId).toUpperCase()]
-  );
+  const result = await query("SELECT * FROM orders WHERE order_id = $1", [
+    String(orderId).toUpperCase(),
+  ]);
   return result.rows[0] || null;
 }
 
 async function setPaymentLink(orderId, link) {
-  await query(
-    "UPDATE orders SET payment_link = $1 WHERE order_id = $2",
-    [link, orderId]
-  );
+  await query("UPDATE orders SET payment_link = $1 WHERE order_id = $2", [
+    link,
+    orderId,
+  ]);
 }
 
 async function setPaymentStatus(orderId, status) {
-  await query(
-    "UPDATE orders SET payment_status = $1 WHERE order_id = $2",
-    [status, orderId]
-  );
+  await query("UPDATE orders SET payment_status = $1 WHERE order_id = $2", [
+    status,
+    orderId,
+  ]);
 }
 
 async function cancelOrder(orderId) {
@@ -210,7 +221,7 @@ async function cancelOrder(orderId) {
      SET order_status = 'Cancelled',
          delivery_status = 'Cancelled'
      WHERE order_id = $1`,
-    [orderId]
+    [orderId],
   );
 }
 
@@ -223,9 +234,13 @@ async function findRecentDuplicate(o) {
      AND created_at > $6
      LIMIT 1`,
     [
-      o.phone, o.flavour, o.size, o.qty, o.required_at,
-      new Date(Date.now() - 10 * 60 * 1000).toISOString()
-    ]
+      o.phone,
+      o.flavour,
+      o.size,
+      o.qty,
+      o.required_at,
+      new Date(Date.now() - 10 * 60 * 1000).toISOString(),
+    ],
   );
 
   return result.rows[0] || null;
@@ -238,7 +253,7 @@ async function listCustomers() {
      FROM orders
      WHERE phone IS NOT NULL AND phone != ''
      GROUP BY phone
-     ORDER BY last_order_at DESC`
+     ORDER BY last_order_at DESC`,
   );
   return result.rows;
 }
@@ -255,11 +270,24 @@ async function healthCheck() {
 
 async function close() {
   await pool.end();
+  initPromise = null;
 }
 
 module.exports = {
-  init, close, healthCheck, markSeen, getSession, saveSession,
-  addHistory, getHistory, recordStatus, createOrder, getOrder,
-  setPaymentLink, setPaymentStatus, cancelOrder,
-  findRecentDuplicate, listCustomers
+  init,
+  close,
+  healthCheck,
+  markSeen,
+  getSession,
+  saveSession,
+  addHistory,
+  getHistory,
+  recordStatus,
+  createOrder,
+  getOrder,
+  setPaymentLink,
+  setPaymentStatus,
+  cancelOrder,
+  findRecentDuplicate,
+  listCustomers,
 };
