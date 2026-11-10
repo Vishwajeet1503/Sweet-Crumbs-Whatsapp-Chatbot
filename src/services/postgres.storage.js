@@ -8,9 +8,10 @@ if (!config.databaseUrl) {
 const pool = new Pool({
   connectionString: config.databaseUrl,
   ssl: { rejectUnauthorized: false },
-  max: 5,
-  idleTimeoutMillis: 30000,
-  connectionTimeoutMillis: 10000,
+  max: 1,
+  idleTimeoutMillis: 10000,
+  connectionTimeoutMillis: 30000,
+  keepAlive: true,
 });
 
 let initPromise;
