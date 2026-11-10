@@ -131,10 +131,9 @@ async function receive(req, res) {
   });
 
   // Acknowledge Meta immediately to prevent webhook retries.
-  res.sendStatus(200);
 
   if (body.object !== "whatsapp_business_account") {
-    return;
+    return res.sendStatus(200);
   }
 
   const jobs = [];
@@ -162,9 +161,10 @@ async function receive(req, res) {
       }
     }
   }
+  // Vercel freezes the function once the response is sent, so finish all work first.
+  await Promise.allSettled(jobs);
 
-  await Promise.all(jobs);
-
+  res.sendStatus(200);
   req.app.emit("processed");
 }
 
