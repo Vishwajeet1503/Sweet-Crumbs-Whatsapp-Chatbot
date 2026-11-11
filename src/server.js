@@ -16,17 +16,17 @@ function createApp() {
       },
     }),
   );
-app.get("/health", async (_req, res) => {
-  const database = await storage.healthCheck();
-  const ok = Boolean(database);
+  app.get("/health", async (_req, res) => {
+    const database = await storage.healthCheck();
+    const ok = Boolean(database);
 
-  res.status(ok ? 200 : 503).json({
-    ok,
-    checks: {
-      database: ok ? "ok" : "unavailable"
-    }
+    res.status(ok ? 200 : 503).json({
+      ok,
+      checks: {
+        database: ok ? "ok" : "unavailable",
+      },
+    });
   });
-});
   app.use("/webhook", webhookRoutes);
   app.use("/admin", adminRoutes);
   app.use((err, _req, res, _next) => {
@@ -44,18 +44,22 @@ if (require.main === module) {
     process.exit(1);
   }
 
-  storage.init()
-    .then(() => {
+  async function startServer() {
+    try {
+      await storage.init();
+
       createApp().listen(config.port, () =>
-        logger.info(`Listening on http://localhost:${config.port}`)
+        logger.info(`Listening on http://localhost:${config.port}`),
       );
-    })
-    .catch((error) => {
+    } catch (error) {
       logger.error("Database initialization failed", {
-        error: error.message
+        error: error.message,
       });
       process.exit(1);
-    });
+    }
+  }
+
+  startServer();
 }
 
 const app = createApp();

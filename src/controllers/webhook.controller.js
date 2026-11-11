@@ -29,15 +29,15 @@ async function processMessage(msg) {
     type: msg.type,
   });
 
-  // Prevent duplicate processing when Meta retries webhooks.
-  if (!(await storage.markSeen(msg.id))) {
-    logger.info("DUPLICATE MESSAGE IGNORED", {
-      id: msg.id,
-    });
-    return;
-  }
-
   try {
+    // Prevent duplicate processing when Meta retries webhooks.
+    if (!(await storage.markSeen(msg.id))) {
+      logger.info("DUPLICATE MESSAGE IGNORED", {
+        id: msg.id,
+      });
+      return;
+    }
+
     if (msg.type === "text") {
       // Normal incoming text messages.
       await handleText(msg);
@@ -136,8 +136,6 @@ async function receive(req, res) {
     return res.sendStatus(200);
   }
 
-  const jobs = [];
-
   for (const entry of body.entry || []) {
     for (const change of entry.changes || []) {
       const value = change.value || {};
@@ -157,13 +155,11 @@ async function receive(req, res) {
 
       // Process incoming customer messages.
       for (const msg of value.messages || []) {
-        jobs.push(processMessage(msg));
+        await processMessage(msg);
       }
     }
   }
   // Vercel freezes the function once the response is sent, so finish all work first.
-  await Promise.allSettled(jobs);
-
   res.sendStatus(200);
   req.app.emit("processed");
 }

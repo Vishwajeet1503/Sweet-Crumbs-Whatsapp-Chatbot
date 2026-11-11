@@ -1,60 +1,95 @@
-const { config } = require('../config/env');
+const { config } = require("../config/env");
 
 // Short, fixed system prompt -> few tokens per call. Deterministic code handles orders/prices/payments.
 const SYSTEM = `You are the WhatsApp assistant of Sweet Crumbs Cake Shop (India). Reply in 1-3 short, friendly sentences, plain text, no markdown.
 Only answer about cakes, flavours, prices, orders, payments, delivery and tracking. Use ONLY the shop facts given. Never invent prices, order status or payment status.
 Flavours: Chocolate Truffle, Black Forest, Strawberry, Vanilla. Sizes: 250g, 500g, 1kg. Quantity 1-10 per order.
-Delivery and pickup are both available. For anything you do not know, tell the customer to type HUMAN to reach the shop owner.
+Delivery and pickup are both available.
+Never ask customers to type HUMAN.
+Never claim that the shop owner has been notified.
+If a customer explicitly requests human assistance, direct them to the Talk to Shop Owner option.
 If the message is unrelated, say: I'm not sure I follow. I can help with cakes, orders, payments and tracking.`;
 
-const UNCLEAR = "I'm not sure I follow. I can help with cakes, orders, payments and tracking.\n[BUTTONS: Main menu | Talk to Shop Owner]";
+const UNCLEAR =
+  "I'm not sure I follow. I can help with cakes, orders, payments and tracking.\n[BUTTONS: Main menu | Talk to Shop Owner]";
 
 async function withRetry(fn, tries = 2) {
   let err;
   for (let i = 0; i < tries; i++) {
-    try { return await fn(); } catch (e) { err = e; await new Promise((r) => setTimeout(r, 400 * (i + 1))); }
+    try {
+      return await fn();
+    } catch (e) {
+      err = e;
+      await new Promise((r) => setTimeout(r, 400 * (i + 1)));
+    }
   }
   throw err;
 }
 
 const providers = {
   async mock(history, text) {
-    return UNCLEAR.split('\n')[0];
+    return UNCLEAR.split("\n")[0];
   },
 
   // Any OpenAI-compatible Chat Completions API (OpenAI, Groq, OpenRouter, Gemini's /openai endpoint, etc.)
   async openai(history, text, fetchImpl = fetch) {
-    const base = config.llm.baseUrl || 'https://api.openai.com/v1';
+    const base = config.llm.baseUrl || "https://api.openai.com/v1";
     const res = await fetchImpl(`${base}/chat/completions`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${config.llm.apiKey}`, 'Content-Type': 'application/json' },
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${config.llm.apiKey}`,
+        "Content-Type": "application/json",
+      },
       body: JSON.stringify({
-        model: config.llm.model, max_tokens: 200, temperature: 0.3,
-        messages: [{ role: 'system', content: SYSTEM },
-          ...history.map((h) => ({ role: h.role === 'bot' ? 'assistant' : 'user', content: h.text })),
-          { role: 'user', content: text }],
+        model: config.llm.model,
+        max_tokens: 200,
+        temperature: 0.3,
+        messages: [
+          { role: "system", content: SYSTEM },
+          ...history.map((h) => ({
+            role: h.role === "bot" ? "assistant" : "user",
+            content: h.text,
+          })),
+          { role: "user", content: text },
+        ],
       }),
     });
     if (!res.ok) throw new Error(`LLM ${res.status}`);
     const j = await res.json();
-    return j.choices?.[0]?.message?.content?.trim() || '';
+    return j.choices?.[0]?.message?.content?.trim() || "";
   },
 
   async gemini(history, text, fetchImpl = fetch) {
-    const model = config.llm.model || 'gemini-2.5-flash';
-    const res = await fetchImpl(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
-      method: 'POST',
-      headers: { 'x-goog-api-key': config.llm.apiKey, 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        systemInstruction: { parts: [{ text: SYSTEM }] },
-        generationConfig: { maxOutputTokens: 200, temperature: 0.3 },
-        contents: [...history.map((h) => ({ role: h.role === 'bot' ? 'model' : 'user', parts: [{ text: h.text }] })),
-          { role: 'user', parts: [{ text }] }],
-      }),
-    });
+    const model = config.llm.model || "gemini-2.5-flash";
+    const res = await fetchImpl(
+      `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
+      {
+        method: "POST",
+        headers: {
+          "x-goog-api-key": config.llm.apiKey,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          systemInstruction: { parts: [{ text: SYSTEM }] },
+          generationConfig: { maxOutputTokens: 200, temperature: 0.3 },
+          contents: [
+            ...history.map((h) => ({
+              role: h.role === "bot" ? "model" : "user",
+              parts: [{ text: h.text }],
+            })),
+            { role: "user", parts: [{ text }] },
+          ],
+        }),
+      },
+    );
     if (!res.ok) throw new Error(`LLM ${res.status}`);
     const j = await res.json();
-    return j.candidates?.[0]?.content?.parts?.map((p) => p.text).join('').trim() || '';
+    return (
+      j.candidates?.[0]?.content?.parts
+        ?.map((p) => p.text)
+        .join("")
+        .trim() || ""
+    );
   },
 };
 
@@ -62,11 +97,13 @@ const providers = {
 async function ask(history, text) {
   const p = providers[config.llm.provider];
   if (!p) return null;
-  if (config.llm.provider !== 'mock' && !config.llm.apiKey) return null;
+  if (config.llm.provider !== "mock" && !config.llm.apiKey) return null;
   try {
     const out = await withRetry(() => p(history, text));
     return out || null;
-  } catch (_) { return null; }
+  } catch (_) {
+    return null;
+  }
 }
 
 module.exports = { ask, providers, SYSTEM, UNCLEAR };

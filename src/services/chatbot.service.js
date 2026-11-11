@@ -116,13 +116,8 @@ async function route(phone, text, t, s) {
     if (r) return r;
   }
 
-  // ---- unknown / free text -> LLM (small prompt) ----
-  const history = await storage.getHistory(phone);
-  const ans = await llm.ask(history.slice(0, -1), text);
-  if (!ans)
-    return "Sorry, I'm having a temporary problem. Please send your message again in a minute, or type HUMAN to reach the shop owner.";
-  if (ans.startsWith("I'm not sure I follow")) return llm.UNCLEAR;
-  return `${ans}\n[BUTTONS: Main menu | Place an Order]`;
+// ---- unknown / free text -> deterministic fallback ----
+return llm.UNCLEAR;
 }
 
 const flows = {
