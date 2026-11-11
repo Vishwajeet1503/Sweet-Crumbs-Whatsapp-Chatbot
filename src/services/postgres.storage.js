@@ -98,8 +98,18 @@ async function getSession(phone) {
   const result = await query("SELECT data FROM sessions WHERE phone = $1", [
     phone,
   ]);
-
-  return result.rows[0]?.data || { state: "idle", draft: {} };
+  let data = result.rows[0]?.data;
+  if (typeof data === "string") {
+    try {
+      data = JSON.parse(data);
+    } catch {
+      data = null;
+    }
+  }
+  if (!data || typeof data !== "object" || !data.state) {
+    return { state: "idle", draft: {} };
+  }
+  return data;
 }
 
 async function saveSession(phone, session) {
