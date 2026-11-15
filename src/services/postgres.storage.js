@@ -196,7 +196,11 @@ async function createOrder(o) {
     ]);
 
     await client.query("COMMIT");
-    return await getOrder(orderId);
+    const saved = await client.query(
+      "SELECT * FROM orders WHERE order_id = $1",
+      [orderId],
+    );
+    return saved.rows[0];
   } catch (error) {
     await client.query("ROLLBACK");
     throw error;
