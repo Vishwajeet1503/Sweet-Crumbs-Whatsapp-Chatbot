@@ -28,26 +28,42 @@ function summary(d) {
     `Date & Time: ${d.date} ${d.time}\nReceive: ${d.receive}` +
     (d.address ? `\nAddress: ${d.address}` : "") +
     (d.message ? `\nCake message: ${d.message}` : "") +
-    "\nShall I confirm?\n[BUTTONS: Yes, confirm | Cancel]"
+    "\nShall I confirm?\n[BUTTONS: Yes, confirm | Back | Cancel]"
   );
 }
 
 // What to ask for each order state (used to start and to re-ask on wrong input)
 const PROMPTS = {
   o_flavour: () =>
-    `Which cake would you like?\n[LIST: Choose a Cake | ${flavours().join(" | ")}]`,
+    `Which cake would you like?\n\nTip: type BACK anytime to go one step back, or CANCEL to stop.\n[LIST: Choose a Cake | ${flavours().join(" | ")} | Cancel]`,
   o_size: () => `Which size?\n[BUTTONS: ${SIZES.join(" | ")}]`,
   o_qty: () => "How many cakes? (1 to 10)",
   o_name: () => "May I have your name?",
   o_mobile: () => "Please send your 10-digit mobile number.",
   o_date: () =>
     "For which date do you need it? Please use dd/mm/yyyy, for example 25/10/2026.",
-  o_time: () => "At what time? Please include AM or PM, for example 5:30 PM.",
-  o_meridiem: () => "AM or PM?\n[BUTTONS: AM | PM]",
-  o_receive: () => "Pickup or delivery?\n[BUTTONS: Pickup | Delivery]",
+  o_time: () =>
+    "At what time? Please include AM or PM, for example 5:30 PM.",
+  o_meridiem: () => "AM or PM?\n[BUTTONS: AM | PM | Back]",
+  o_receive: () => "Pickup or delivery?\n[BUTTONS: Pickup | Delivery | Back]",
   o_address: () => "Please send your full delivery address.",
   o_msg: () =>
-    "Any message to write on the cake? Type it, or tap Skip.\n[BUTTONS: Skip | Cancel]",
+    "Any message to write on the cake? Type it, or tap Skip.\n[BUTTONS: Skip | Back | Cancel]",
+};
+
+// Where "Back" goes from each order step.
+const PREVIOUS = {
+  o_size: "o_flavour",
+  o_qty: "o_size",
+  o_name: "o_qty",
+  o_mobile: "o_name",
+  o_date: "o_mobile",
+  o_time: "o_date",
+  o_meridiem: "o_time",
+  o_receive: "o_time",
+  o_address: "o_receive",
+  o_msg: (d) => (d.receive === "Delivery" ? "o_address" : "o_receive"),
+  o_confirm: "o_msg",
 };
 
 async function route(phone, text, t, s) {
@@ -63,9 +79,21 @@ async function route(phone, text, t, s) {
     await save("idle", {});
     return MAIN_MENU;
   }
-  if (t === "cancel" && s.state.startsWith("o_")) {
+  if (t === "cancel" && s.state !== "idle") {
     await save("idle", {});
-    return "Order selection cleared.\n[BUTTONS: Main menu | Place an Order]";
+    return "Okay, cancelled.\n[BUTTONS: Main menu | Place an Order]";
+  }
+  if (["back", "go back", "previous"].includes(t)) {
+    const prev = PREVIOUS[s.state];
+    if (prev) {
+      const target = typeof prev === "function" ? prev(s.draft || {}) : prev;
+      const { pendingTime, ...draft } = s.draft || {};
+      await save(target, draft);
+      return PROMPTS[target]();
+    }
+    // First step or non-order flows: go to the main menu.
+    await save("idle", {});
+    return MAIN_MENU;
   }
 
   // Past-date guard works on any message containing a date
@@ -84,7 +112,7 @@ async function route(phone, text, t, s) {
   }
 
   if (t === "other services") {
-    return `What would you like to explore?\n[LIST: View Services | Browse Cakes | Check Prices | Track My Order | Request an Invoice | Payment Help | Delivery Information | Talk to Shop Owner]`;
+    return `What would you like to explore?\n[LIST: View Services | Browse Cakes | Check Prices | Track My Order | Request an Invoice | Cancel Order | Payment Help | Delivery Information | Talk to Shop Owner]`;
   }
 
   if (t === "browse cakes") {
@@ -116,8 +144,8 @@ async function route(phone, text, t, s) {
     if (r) return r;
   }
 
-// ---- unknown / free text -> deterministic fallback ----
-return llm.UNCLEAR;
+  // ---- unknown / free text -> deterministic fallback ----
+  return llm.UNCLEAR;
 }
 
 const flows = {
