@@ -50,7 +50,7 @@ test("quantity above 10 rejected", async () => {
   await say("Vanilla");
   await say("1kg");
   assert.match(await say("50"), /1 to 10/);
-  assert.match(await say("CANCEL"), /Order selection cleared/);
+  assert.match(await say("CANCEL"), /Okay, cancelled/);
 });
 
 test("full order, duplicate guard, track, invoice, cancel", async () => {
@@ -68,7 +68,7 @@ test("full order, duplicate guard, track, invoice, cancel", async () => {
   await say("12 MG Road, Pune 411001");
   const sum = await say("Happy Birthday");
   assert.match(sum, /Total: ₹800/);
-  assert.match(sum, /\[BUTTONS: Yes, confirm \| Cancel\]/);
+  assert.match(sum, /\[BUTTONS: Yes, confirm \| Back \| Cancel\]/);
   const done = await say("Yes, confirm");
   assert.match(done, /Order ID is O-1001/);
   assert.match(done, /example\.com\/test-payment\/O-1001/);

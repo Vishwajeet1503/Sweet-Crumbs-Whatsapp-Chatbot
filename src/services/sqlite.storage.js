@@ -1,15 +1,17 @@
-const fs = require('fs');
-const path = require('path');
-const { DatabaseSync } = require('node:sqlite');
-const { config } = require('../config/env');
+const fs = require("fs");
+const path = require("path");
+const { DatabaseSync } = require("node:sqlite");
+const { config } = require("../config/env");
 
 let db;
 function init(dbPath = config.dbPath) {
   if (db) return db;
-  if (dbPath !== ':memory:') fs.mkdirSync(path.dirname(path.resolve(dbPath)), { recursive: true });
+  if (dbPath !== ":memory:")
+    fs.mkdirSync(path.dirname(path.resolve(dbPath)), { recursive: true });
   db = new DatabaseSync(dbPath);
   db.exec(`
     CREATE TABLE IF NOT EXISTS seen_messages (id TEXT PRIMARY KEY, at INTEGER);
+    CREATE TABLE IF NOT EXISTS contacts (phone TEXT PRIMARY KEY, last_inbound_at INTEGER, opted_out INTEGER DEFAULT 0);
     CREATE TABLE IF NOT EXISTS sessions (phone TEXT PRIMARY KEY, data TEXT);
     CREATE TABLE IF NOT EXISTS history (id INTEGER PRIMARY KEY AUTOINCREMENT, phone TEXT, role TEXT, text TEXT);
     CREATE TABLE IF NOT EXISTS message_status (id TEXT, status TEXT, at INTEGER);
@@ -27,79 +29,210 @@ const d = () => init();
 // Returns true if this message id is NEW (and records it). False = duplicate.
 function markSeen(id) {
   if (!id) return true;
-  const r = d().prepare('INSERT OR IGNORE INTO seen_messages (id, at) VALUES (?, ?)').run(id, Date.now());
-  d().prepare('DELETE FROM seen_messages WHERE at < ?').run(Date.now() - 7 * 24 * 3600 * 1000);
+  const r = d()
+    .prepare("INSERT OR IGNORE INTO seen_messages (id, at) VALUES (?, ?)")
+    .run(id, Date.now());
+  d()
+    .prepare("DELETE FROM seen_messages WHERE at < ?")
+    .run(Date.now() - 7 * 24 * 3600 * 1000);
   return r.changes === 1;
 }
 
 function getSession(phone) {
-  const row = d().prepare('SELECT data FROM sessions WHERE phone = ?').get(phone);
-  return row ? JSON.parse(row.data) : { state: 'idle', draft: {} };
+  const row = d()
+    .prepare("SELECT data FROM sessions WHERE phone = ?")
+    .get(phone);
+  return row ? JSON.parse(row.data) : { state: "idle", draft: {} };
 }
 function saveSession(phone, s) {
-  d().prepare('INSERT INTO sessions (phone, data) VALUES (?, ?) ON CONFLICT(phone) DO UPDATE SET data = excluded.data')
+  d()
+    .prepare(
+      "INSERT INTO sessions (phone, data) VALUES (?, ?) ON CONFLICT(phone) DO UPDATE SET data = excluded.data",
+    )
     .run(phone, JSON.stringify(s));
 }
 
 // Keep only the last N turns -> small prompts -> low token cost.
 function addHistory(phone, role, text, keep = 6) {
-  d().prepare('INSERT INTO history (phone, role, text) VALUES (?, ?, ?)').run(phone, role, String(text).slice(0, 500));
-  d().prepare(`DELETE FROM history WHERE phone = ? AND id NOT IN
-    (SELECT id FROM history WHERE phone = ? ORDER BY id DESC LIMIT ?)`).run(phone, phone, keep);
+  d()
+    .prepare("INSERT INTO history (phone, role, text) VALUES (?, ?, ?)")
+    .run(phone, role, String(text).slice(0, 500));
+  d()
+    .prepare(
+      `DELETE FROM history WHERE phone = ? AND id NOT IN
+    (SELECT id FROM history WHERE phone = ? ORDER BY id DESC LIMIT ?)`,
+    )
+    .run(phone, phone, keep);
 }
 function getHistory(phone) {
-  return d().prepare('SELECT role, text FROM history WHERE phone = ? ORDER BY id').all(phone);
+  return d()
+    .prepare("SELECT role, text FROM history WHERE phone = ? ORDER BY id")
+    .all(phone);
 }
 
 function recordStatus(id, status) {
-  d().prepare('INSERT INTO message_status (id, status, at) VALUES (?, ?, ?)').run(id, status, Date.now());
+  d()
+    .prepare("INSERT INTO message_status (id, status, at) VALUES (?, ?, ?)")
+    .run(id, status, Date.now());
 }
 
 function createOrder(o) {
-  const ins = d().prepare(`INSERT INTO orders (order_id, phone, name, mobile, flavour, size, qty, total,
+  const ins = d()
+    .prepare(
+      `INSERT INTO orders (order_id, phone, name, mobile, flavour, size, qty, total,
     payment_status, payment_link, order_status, delivery_status, required_at, receive, address, message, created_at)
-    VALUES ('', ?, ?, ?, ?, ?, ?, ?, 'Pending', '', 'Confirmed', 'Not Dispatched', ?, ?, ?, ?, ?)`)
-    .run(o.phone, o.name, o.mobile, o.flavour, o.size, o.qty, o.total, o.required_at, o.receive,
-      o.address || '', o.message || '', new Date().toISOString());
+    VALUES ('', ?, ?, ?, ?, ?, ?, ?, 'Pending', '', 'Confirmed', 'Not Dispatched', ?, ?, ?, ?, ?)`,
+    )
+    .run(
+      o.phone,
+      o.name,
+      o.mobile,
+      o.flavour,
+      o.size,
+      o.qty,
+      o.total,
+      o.required_at,
+      o.receive,
+      o.address || "",
+      o.message || "",
+      new Date().toISOString(),
+    );
   const n = Number(ins.lastInsertRowid);
   const orderId = `O-${1000 + n}`;
-  d().prepare('UPDATE orders SET order_id = ? WHERE n = ?').run(orderId, n);
+  d().prepare("UPDATE orders SET order_id = ? WHERE n = ?").run(orderId, n);
   return getOrder(orderId);
 }
-const getOrder = (orderId) => d().prepare('SELECT * FROM orders WHERE order_id = ?').get(String(orderId).toUpperCase()) || null;
+const getOrder = (orderId) =>
+  d()
+    .prepare("SELECT * FROM orders WHERE order_id = ?")
+    .get(String(orderId).toUpperCase()) || null;
 function setPaymentLink(orderId, link) {
-  d().prepare('UPDATE orders SET payment_link = ? WHERE order_id = ?').run(link, orderId);
+  d()
+    .prepare("UPDATE orders SET payment_link = ? WHERE order_id = ?")
+    .run(link, orderId);
 }
 function setPaymentStatus(orderId, status) {
-  d().prepare('UPDATE orders SET payment_status = ? WHERE order_id = ?').run(status, orderId);
+  d()
+    .prepare("UPDATE orders SET payment_status = ? WHERE order_id = ?")
+    .run(status, orderId);
 }
 function cancelOrder(orderId) {
-  d().prepare("UPDATE orders SET order_status = 'Cancelled', delivery_status = 'Cancelled' WHERE order_id = ?").run(orderId);
+  d()
+    .prepare(
+      "UPDATE orders SET order_status = 'Cancelled', delivery_status = 'Cancelled' WHERE order_id = ?",
+    )
+    .run(orderId);
 }
 // Recent order for same phone with identical details in the last 10 min (duplicate protection)
 function findRecentDuplicate(o) {
-  return d().prepare(`SELECT * FROM orders WHERE phone = ? AND flavour = ? AND size = ? AND qty = ? AND required_at = ?
-    AND order_status != 'Cancelled' AND created_at > ?`)
-    .get(o.phone, o.flavour, o.size, o.qty, o.required_at, new Date(Date.now() - 10 * 60 * 1000).toISOString()) || null;
+  return (
+    d()
+      .prepare(
+        `SELECT * FROM orders WHERE phone = ? AND flavour = ? AND size = ? AND qty = ? AND required_at = ?
+    AND order_status != 'Cancelled' AND created_at > ?`,
+      )
+      .get(
+        o.phone,
+        o.flavour,
+        o.size,
+        o.qty,
+        o.required_at,
+        new Date(Date.now() - 10 * 60 * 1000).toISOString(),
+      ) || null
+  );
 }
 // Customers are derived from orders until a dedicated customer/consent table is introduced.
 function listCustomers() {
-  return d().prepare(`SELECT phone, MAX(name) AS name, MAX(mobile) AS mobile,
+  return d()
+    .prepare(
+      `SELECT phone, MAX(name) AS name, MAX(mobile) AS mobile,
     COUNT(*) AS order_count, MAX(created_at) AS last_order_at
     FROM orders WHERE phone IS NOT NULL AND phone != ''
-    GROUP BY phone ORDER BY last_order_at DESC`).all();
+    GROUP BY phone ORDER BY last_order_at DESC`,
+    )
+    .all();
+}
+
+function touchContact(phone) {
+  d()
+    .prepare(
+      `INSERT INTO contacts (phone, last_inbound_at, opted_out) VALUES (?, ?, 0)
+    ON CONFLICT(phone) DO UPDATE SET last_inbound_at = excluded.last_inbound_at`,
+    )
+    .run(phone, Date.now());
+}
+function getContact(phone) {
+  const r = d()
+    .prepare(
+      "SELECT phone, last_inbound_at, opted_out FROM contacts WHERE phone = ?",
+    )
+    .get(phone);
+  return r
+    ? {
+        phone: r.phone,
+        lastInboundAt: Number(r.last_inbound_at) || 0,
+        optedOut: !!r.opted_out,
+      }
+    : null;
+}
+function setOptOut(phone, flag) {
+  d()
+    .prepare(
+      `INSERT INTO contacts (phone, last_inbound_at, opted_out) VALUES (?, 0, ?)
+    ON CONFLICT(phone) DO UPDATE SET opted_out = excluded.opted_out`,
+    )
+    .run(phone, flag ? 1 : 0);
+}
+const ORDER_FIELDS = ["payment_status", "order_status", "delivery_status"];
+function listOrders(limit = 200) {
+  return d()
+    .prepare("SELECT * FROM orders ORDER BY n DESC LIMIT ?")
+    .all(Math.min(Number(limit) || 200, 500));
+}
+function setOrderField(orderId, field, value) {
+  if (!ORDER_FIELDS.includes(field)) throw new Error("Invalid field");
+  d()
+    .prepare(`UPDATE orders SET ${field} = ? WHERE order_id = ?`)
+    .run(String(value), orderId);
+  return getOrder(orderId);
 }
 
 function healthCheck() {
   try {
-    const row = d().prepare('SELECT 1 AS ok').get();
+    const row = d().prepare("SELECT 1 AS ok").get();
     return row && row.ok === 1;
   } catch (_) {
     return false;
   }
 }
 
-function close() { if (db) { db.close(); db = null; } }
+function close() {
+  if (db) {
+    db.close();
+    db = null;
+  }
+}
 
-module.exports = { init, close, healthCheck, markSeen, getSession, saveSession, addHistory, getHistory, recordStatus,
-  createOrder, getOrder, setPaymentLink, setPaymentStatus, cancelOrder, findRecentDuplicate, listCustomers };
+module.exports = {
+  init,
+  close,
+  healthCheck,
+  markSeen,
+  getSession,
+  saveSession,
+  addHistory,
+  getHistory,
+  recordStatus,
+  createOrder,
+  getOrder,
+  setPaymentLink,
+  setPaymentStatus,
+  cancelOrder,
+  findRecentDuplicate,
+  listCustomers,
+  touchContact,
+  getContact,
+  setOptOut,
+  listOrders,
+  setOrderField,
+};

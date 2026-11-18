@@ -6,6 +6,8 @@ process.env.PHONE_NUMBER_ID = '123456';
 process.env.VERIFY_TOKEN = 'verify123';
 process.env.APP_SECRET = 'secret123';
 process.env.LLM_PROVIDER = 'mock';
+process.env.RAZORPAY_KEY_ID = '';
+process.env.RAZORPAY_KEY_SECRET = '';
 const crypto = require('crypto');
 
 const sign = (body) => 'sha256=' + crypto.createHmac('sha256', 'secret123').update(body).digest('hex');

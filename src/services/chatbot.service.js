@@ -42,8 +42,7 @@ const PROMPTS = {
   o_mobile: () => "Please send your 10-digit mobile number.",
   o_date: () =>
     "For which date do you need it? Please use dd/mm/yyyy, for example 25/10/2026.",
-  o_time: () =>
-    "At what time? Please include AM or PM, for example 5:30 PM.",
+  o_time: () => "At what time? Please include AM or PM, for example 5:30 PM.",
   o_meridiem: () => "AM or PM?\n[BUTTONS: AM | PM | Back]",
   o_receive: () => "Pickup or delivery?\n[BUTTONS: Pickup | Delivery | Back]",
   o_address: () => "Please send your full delivery address.",
@@ -337,7 +336,17 @@ async function handleMessage(phone, rawText) {
   const t = norm(text);
   const s = await storage.getSession(phone);
   await storage.addHistory(phone, "user", text);
-  const reply = await routeWithCancel(phone, text, t, s);
+  // Remember when the customer last wrote (free replies are allowed for 24h).
+  await storage.touchContact(phone);
+  let reply;
+  if (t === "stop" || t === "unsubscribe") {
+    await storage.setOptOut(phone, true);
+    reply =
+      "You have been unsubscribed from promotional messages. Reply START anytime to subscribe again.\n[BUTTONS: Main menu | Place an Order]";
+  } else {
+    if (t === "start") await storage.setOptOut(phone, false);
+    reply = await routeWithCancel(phone, text, t, s);
+  }
   await storage.addHistory(
     phone,
     "bot",

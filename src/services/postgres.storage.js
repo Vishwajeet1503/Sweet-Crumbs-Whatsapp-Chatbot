@@ -25,6 +25,12 @@ async function init() {
           at BIGINT
         );
 
+        CREATE TABLE IF NOT EXISTS contacts (
+  phone TEXT PRIMARY KEY,
+  last_inbound_at BIGINT DEFAULT 0,
+  opted_out BOOLEAN DEFAULT FALSE
+);
+
         CREATE TABLE IF NOT EXISTS sessions (
           phone TEXT PRIMARY KEY,
           data JSONB
@@ -273,6 +279,51 @@ async function listCustomers() {
   return result.rows;
 }
 
+async function touchContact(phone) {
+  await query(
+    `INSERT INTO contacts (phone, last_inbound_at, opted_out) VALUES ($1, $2, FALSE)
+     ON CONFLICT (phone) DO UPDATE SET last_inbound_at = EXCLUDED.last_inbound_at`,
+    [phone, Date.now()],
+  );
+}
+async function getContact(phone) {
+  const r = (
+    await query(
+      "SELECT phone, last_inbound_at, opted_out FROM contacts WHERE phone = $1",
+      [phone],
+    )
+  ).rows[0];
+  return r
+    ? {
+        phone: r.phone,
+        lastInboundAt: Number(r.last_inbound_at) || 0,
+        optedOut: !!r.opted_out,
+      }
+    : null;
+}
+async function setOptOut(phone, flag) {
+  await query(
+    `INSERT INTO contacts (phone, last_inbound_at, opted_out) VALUES ($1, 0, $2)
+     ON CONFLICT (phone) DO UPDATE SET opted_out = EXCLUDED.opted_out`,
+    [phone, !!flag],
+  );
+}
+const ORDER_FIELDS = ["payment_status", "order_status", "delivery_status"];
+async function listOrders(limit = 200) {
+  const r = await query("SELECT * FROM orders ORDER BY n DESC LIMIT $1", [
+    Math.min(Number(limit) || 200, 500),
+  ]);
+  return r.rows;
+}
+async function setOrderField(orderId, field, value) {
+  if (!ORDER_FIELDS.includes(field)) throw new Error("Invalid field");
+  const r = await query(
+    `UPDATE orders SET ${field} = $1 WHERE order_id = $2 RETURNING *`,
+    [String(value), orderId],
+  );
+  return r.rows[0] || null;
+}
+
 async function healthCheck() {
   try {
     await query("SELECT 1");
@@ -305,4 +356,9 @@ module.exports = {
   cancelOrder,
   findRecentDuplicate,
   listCustomers,
+  touchContact,
+  getContact,
+  setOptOut,
+  listOrders,
+  setOrderField,
 };
