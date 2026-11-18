@@ -37,6 +37,15 @@ async function processMessage(msg) {
       });
       return;
     }
+    // Ignore messages WhatsApp re-delivers late (older than 5 minutes).
+    const ageSeconds = Date.now() / 1000 - Number(msg.timestamp || 0);
+    if (msg.timestamp && ageSeconds > 300) {
+      logger.warn("STALE MESSAGE IGNORED", {
+        id: msg.id,
+        ageSeconds: Math.round(ageSeconds),
+      });
+      return;
+    }
 
     if (msg.type === "text") {
       // Normal incoming text messages.
@@ -129,8 +138,6 @@ async function receive(req, res) {
     object: body.object,
     incomingMessages: messages.length,
   });
-
-  // Acknowledge Meta immediately to prevent webhook retries.
 
   if (body.object !== "whatsapp_business_account") {
     return res.sendStatus(200);
