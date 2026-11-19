@@ -119,7 +119,36 @@ async function postMessage(payload, { retries = 2, fetchImpl = fetch } = {}) {
 }
 
 // Send a normal chatbot reply.
-const sendReply = (to, text, opts) => postMessage(buildPayload(to, text), opts);
+// Saves what we sent (or tried to send) in the conversation log. Never breaks sending.
+async function logOutbound(to, text, sender, res, failed) {
+  try {
+    const storage = require("./storage.service"); // required here to avoid a circular import
+    await storage.addMessage({
+      phone: to,
+      direction: "out",
+      sender,
+      text,
+      wamid: res && res.messages && res.messages[0] && res.messages[0].id,
+      status: failed ? "failed" : "sent",
+    });
+  } catch (_) {
+    /* logging must never stop a customer message */
+  }
+}
+
+// opts.sender is "bot" (default) or "admin"; the rest of opts goes to postMessage.
+async function sendReply(to, text, opts = {}) {
+  const { sender = "bot", ...sendOpts } = opts;
+  const shown = parseMarker(text).body;
+  try {
+    const res = await postMessage(buildPayload(to, text), sendOpts);
+    await logOutbound(to, shown, sender, res, false);
+    return res;
+  } catch (e) {
+    await logOutbound(to, shown, sender, null, true);
+    throw e;
+  }
+}
 
 // Build an approved WhatsApp template payload.
 //
@@ -207,8 +236,19 @@ function buildTemplatePayload(to, name, language = "en_US", bodyParams = []) {
 }
 
 // Send an approved WhatsApp template.
-const sendTemplate = (to, name, language, bodyParams, opts) =>
-  postMessage(buildTemplatePayload(to, name, language, bodyParams), opts);
+async function sendTemplate(to, name, language, bodyParams, opts = {}) {
+  const { sender = "admin", ...sendOpts } = opts;
+  const shown = `[Template ${name}] ${(bodyParams || []).join(" | ")}`;
+  const payload = buildTemplatePayload(to, name, language, bodyParams);
+  try {
+    const res = await postMessage(payload, sendOpts);
+    await logOutbound(to, shown, sender, res, false);
+    return res;
+  } catch (e) {
+    await logOutbound(to, shown, sender, null, true);
+    throw e;
+  }
+}
 
 // Mark incoming WhatsApp message as read.
 async function markRead(messageId, opts = {}) {

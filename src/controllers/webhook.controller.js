@@ -21,6 +21,32 @@ function verify(req, res) {
   return res.sendStatus(403);
 }
 
+// What the customer sent, as readable text for the conversation log.
+function inboundText(msg) {
+  if (msg.type === "text") return msg.text?.body || "";
+  if (msg.type === "interactive") {
+    const i = msg.interactive || {};
+    return (i.button_reply || i.list_reply || {}).title || "";
+  }
+  if (msg.type === "button") return msg.button?.text || msg.button?.payload || "";
+  return `[${msg.type || "message"}]${msg[msg.type]?.caption ? " " + msg[msg.type].caption : ""}`;
+}
+
+async function logInbound(msg) {
+  try {
+    await storage.addMessage({
+      phone: msg.from,
+      direction: "in",
+      sender: "customer",
+      text: inboundText(msg),
+      wamid: msg.id,
+      createdAt: msg.timestamp ? Number(msg.timestamp) * 1000 : Date.now(),
+    });
+  } catch (error) {
+    logger.warn("MESSAGE LOG FAILED", { id: msg.id, error: error.message });
+  }
+}
+
 // Process each incoming WhatsApp message.
 async function processMessage(msg) {
   logger.info("INCOMING WHATSAPP MESSAGE", {
@@ -46,6 +72,8 @@ async function processMessage(msg) {
       });
       return;
     }
+
+    await logInbound(msg);
 
     if (msg.type === "text") {
       // Normal incoming text messages.
@@ -151,6 +179,7 @@ async function receive(req, res) {
       for (const status of value.statuses || []) {
         try {
           await storage.recordStatus(status.id, status.status);
+          await storage.updateMessageStatus(status.id, status.status);
         } catch (error) {
           logger.error("STATUS RECORDING FAILED", {
             id: status.id,

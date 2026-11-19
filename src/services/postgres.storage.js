@@ -7,7 +7,8 @@ if (!config.databaseUrl) {
 
 const pool = new Pool({
   connectionString: config.databaseUrl,
-  ssl: { rejectUnauthorized: false },
+  // PGSSL=disable is only for a local test database that has no TLS.
+  ssl: process.env.PGSSL === "disable" ? false : { rejectUnauthorized: false },
   max: 1,
   idleTimeoutMillis: 10000,
   connectionTimeoutMillis: 30000,
@@ -20,6 +21,19 @@ async function init() {
   if (!initPromise) {
     initPromise = (async () => {
       await pool.query(`
+        CREATE TABLE IF NOT EXISTS messages (
+          id BIGSERIAL PRIMARY KEY,
+          phone TEXT NOT NULL,
+          direction TEXT NOT NULL,
+          sender TEXT NOT NULL,
+          text TEXT,
+          wamid TEXT,
+          status TEXT,
+          created_at BIGINT NOT NULL
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS messages_wamid_uq ON messages(wamid) WHERE wamid IS NOT NULL;
+        CREATE INDEX IF NOT EXISTS messages_phone_idx ON messages(phone, id);
+
         CREATE TABLE IF NOT EXISTS seen_messages (
           id TEXT PRIMARY KEY,
           at BIGINT
@@ -351,6 +365,44 @@ async function listOpenHandoffs(sinceMs) {
   return r.rows.map((x) => ({ phone: x.phone, requestedAt: Number(x.requested_at) || 0, reason: x.reason || "" }));
 }
 
+
+// ---- full conversation log (customer, bot and admin messages) ----
+const STATUS_RANK_SQL = (col) =>
+  `CASE ${col} WHEN 'read' THEN 3 WHEN 'delivered' THEN 2 WHEN 'sent' THEN 1 WHEN 'failed' THEN 4 ELSE 0 END`;
+async function addMessage(m) {
+  const r = await query(
+    `INSERT INTO messages (phone, direction, sender, text, wamid, status, created_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT DO NOTHING`,
+    [
+      String(m.phone),
+      m.direction,
+      m.sender,
+      String(m.text == null ? "" : m.text).slice(0, 4000),
+      m.wamid || null,
+      m.status || (m.direction === "in" ? "received" : "sent"),
+      m.createdAt || Date.now(),
+    ],
+  );
+  return { inserted: r.rowCount === 1 };
+}
+// A status can only move forward: sent -> delivered -> read. "failed" always wins.
+async function updateMessageStatus(wamid, status) {
+  await query(
+    `UPDATE messages SET status = $1 WHERE wamid = $2 AND ${STATUS_RANK_SQL("status")} < ${STATUS_RANK_SQL("$1::text")}`,
+    [status, wamid],
+  );
+}
+async function listMessages(phone, { limit = 50, beforeId = 0 } = {}) {
+  const n = Math.min(Math.max(Number(limit) || 50, 1), 200);
+  const r = beforeId
+    ? await query("SELECT * FROM messages WHERE phone = $1 AND id < $2 ORDER BY id DESC LIMIT $3", [String(phone), Number(beforeId), n])
+    : await query("SELECT * FROM messages WHERE phone = $1 ORDER BY id DESC LIMIT $2", [String(phone), n]);
+  return r.rows.reverse().map((x) => ({
+    id: Number(x.id), direction: x.direction, sender: x.sender, text: x.text,
+    status: x.status, wamid: x.wamid, createdAt: Number(x.created_at),
+  }));
+}
+
 async function healthCheck() {
   try {
     await query("SELECT 1");
@@ -376,6 +428,9 @@ module.exports = {
   addHistory,
   getHistory,
   recordStatus,
+  addMessage,
+  updateMessageStatus,
+  listMessages,
   createOrder,
   getOrder,
   setPaymentLink,

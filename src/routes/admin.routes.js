@@ -4,7 +4,7 @@ const { config } = require("../config/env");
 const storage = require("../services/storage.service");
 const whatsapp = require("../services/whatsapp.service");
 const dashboardHtml = require("../views/dashboard");
-const { HANDOFF_MAX_MS } = require('../services/chatbot.service');
+const { HANDOFF_MAX_MS } = require("../services/chatbot.service");
 
 function safeEqual(a, b) {
   const aa = Buffer.from(String(a || ""));
@@ -36,11 +36,9 @@ function phone(value) {
 function validateTemplate(req, res) {
   const { templateName, language = "en_US", bodyParams = [] } = req.body || {};
   if (!/^[a-z0-9_]{1,512}$/.test(String(templateName || ""))) {
-    res
-      .status(400)
-      .json({
-        error: "templateName must be a valid approved Meta template name.",
-      });
+    res.status(400).json({
+      error: "templateName must be a valid approved Meta template name.",
+    });
     return null;
   }
   if (!/^[a-z]{2}_[A-Z]{2}$/.test(String(language))) {
@@ -52,11 +50,9 @@ function validateTemplate(req, res) {
     bodyParams.length > 10 ||
     bodyParams.some((x) => typeof x !== "string" && typeof x !== "number")
   ) {
-    res
-      .status(400)
-      .json({
-        error: "bodyParams must be an array of up to 10 text/number values.",
-      });
+    res.status(400).json({
+      error: "bodyParams must be an array of up to 10 text/number values.",
+    });
     return null;
   }
   return { templateName, language, bodyParams };
@@ -76,11 +72,9 @@ router.post("/messages/send", async (req, res) => {
   if (!t) return;
   const to = phone(req.body.to);
   if (!to)
-    return res
-      .status(400)
-      .json({
-        error: "to must be a phone number with country code (8-15 digits).",
-      });
+    return res.status(400).json({
+      error: "to must be a phone number with country code (8-15 digits).",
+    });
   try {
     const result = await whatsapp.sendTemplate(
       to,
@@ -104,12 +98,10 @@ router.post("/messages/broadcast", async (req, res) => {
     req.body.purpose === "marketing" &&
     req.body.marketingOptInConfirmed !== true
   ) {
-    return res
-      .status(400)
-      .json({
-        error:
-          "Marketing broadcasts require confirmed customer opt-in. Set marketingOptInConfirmed=true only after verifying consent for every recipient.",
-      });
+    return res.status(400).json({
+      error:
+        "Marketing broadcasts require confirmed customer opt-in. Set marketingOptInConfirmed=true only after verifying consent for every recipient.",
+    });
   }
   if (!["utility", "marketing"].includes(req.body.purpose)) {
     return res
@@ -150,14 +142,12 @@ router.post("/messages/broadcast", async (req, res) => {
     await new Promise((resolve) => setTimeout(resolve, 300));
   }
   const sent = results.filter((x) => x.ok).length;
-  res
-    .status(200)
-    .json({
-      total: results.length,
-      sent,
-      failed: results.length - sent,
-      results,
-    });
+  res.status(200).json({
+    total: results.length,
+    sent,
+    failed: results.length - sent,
+    results,
+  });
 });
 
 // ---------------- Dashboard API ----------------
@@ -239,13 +229,11 @@ router.post("/messages/customer", async (req, res) => {
   try {
     const st = await contactState(to);
     if (st.optedOut)
-      return res
-        .status(403)
-        .json({
-          error: "This customer replied STOP and must not be messaged.",
-        });
+      return res.status(403).json({
+        error: "This customer replied STOP and must not be messaged.",
+      });
     if (st.windowOpen) {
-      const r = await whatsapp.sendReply(to, text);
+      const r = await whatsapp.sendReply(to, text, { sender: "admin" });
       return res.json({
         ok: true,
         mode: "free",
@@ -273,7 +261,7 @@ router.post("/messages/customer", async (req, res) => {
 });
 
 // ---------------- Human handoff ----------------
-router.get('/handoffs', async (_req, res, next) => {
+router.get("/handoffs", async (_req, res, next) => {
   try {
     const open = await storage.listOpenHandoffs(Date.now() - HANDOFF_MAX_MS);
     const orders = await storage.listOrders(300);
@@ -283,20 +271,42 @@ router.get('/handoffs', async (_req, res, next) => {
       const order = orders.find((o) => o.phone === h.phone);
       handoffs.push({
         ...h,
-        name: order ? order.name : '',
-        messages: history.filter((m) => m.role === 'user').slice(-4).map((m) => m.text),
+        name: order ? order.name : "",
+        messages: history
+          .filter((m) => m.role === "user")
+          .slice(-4)
+          .map((m) => m.text),
       });
     }
     res.json({ handoffs });
-  } catch (e) { next(e); }
+  } catch (e) {
+    next(e);
+  }
 });
-router.post('/handoffs/:phone/resolve', async (req, res, next) => {
+router.post("/handoffs/:phone/resolve", async (req, res, next) => {
   try {
     const to = phone(req.params.phone);
-    if (!to) return res.status(400).json({ error: 'Invalid phone number.' });
+    if (!to) return res.status(400).json({ error: "Invalid phone number." });
     await storage.resolveHandoff(to);
     res.json({ ok: true });
-  } catch (e) { next(e); }
+  } catch (e) {
+    next(e);
+  }
+});
+
+// Full conversation with one customer, oldest first. ?limit=50 (max 200) &before=<message id> to page back.
+router.get("/conversations/:phone/messages", async (req, res, next) => {
+  try {
+    const to = phone(req.params.phone);
+    if (!to) return res.status(400).json({ error: "Invalid phone number." });
+    const messages = await storage.listMessages(to, {
+      limit: req.query.limit,
+      beforeId: req.query.before,
+    });
+    res.json({ phone: to, messages });
+  } catch (e) {
+    next(e);
+  }
 });
 
 module.exports = router;

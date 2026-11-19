@@ -11,6 +11,18 @@ function init(dbPath = config.dbPath) {
   db = new DatabaseSync(dbPath);
   db.exec(`
     CREATE TABLE IF NOT EXISTS seen_messages (id TEXT PRIMARY KEY, at INTEGER);
+    CREATE TABLE IF NOT EXISTS messages (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      phone TEXT NOT NULL,
+      direction TEXT NOT NULL,
+      sender TEXT NOT NULL,
+      text TEXT,
+      wamid TEXT,
+      status TEXT,
+      created_at INTEGER NOT NULL
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS messages_wamid_uq ON messages(wamid) WHERE wamid IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS messages_phone_idx ON messages(phone, id);
     CREATE TABLE IF NOT EXISTS contacts (phone TEXT PRIMARY KEY, last_inbound_at INTEGER, opted_out INTEGER DEFAULT 0);
     CREATE TABLE IF NOT EXISTS sessions (phone TEXT PRIMARY KEY, data TEXT);
     CREATE TABLE IF NOT EXISTS history (id INTEGER PRIMARY KEY AUTOINCREMENT, phone TEXT, role TEXT, text TEXT);
@@ -216,6 +228,45 @@ function listOpenHandoffs(sinceMs) {
     .map((r) => ({ phone: r.phone, requestedAt: Number(r.requested_at) || 0, reason: r.reason || '' }));
 }
 
+
+// ---- full conversation log (customer, bot and admin messages) ----
+const STATUS_RANK_SQL = "CASE %s WHEN 'read' THEN 3 WHEN 'delivered' THEN 2 WHEN 'sent' THEN 1 WHEN 'failed' THEN 4 ELSE 0 END";
+function addMessage(m) {
+  const r = d()
+    .prepare(
+      `INSERT INTO messages (phone, direction, sender, text, wamid, status, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
+    )
+    .run(
+      String(m.phone),
+      m.direction,
+      m.sender,
+      String(m.text == null ? "" : m.text).slice(0, 4000),
+      m.wamid || null,
+      m.status || (m.direction === "in" ? "received" : "sent"),
+      m.createdAt || Date.now(),
+    );
+  return { inserted: r.changes === 1 };
+}
+// A status can only move forward: sent -> delivered -> read. "failed" always wins.
+function updateMessageStatus(wamid, status) {
+  d()
+    .prepare(
+      `UPDATE messages SET status = ? WHERE wamid = ? AND ${STATUS_RANK_SQL.replace("%s", "status")} < ${STATUS_RANK_SQL.replace("%s", "?")}`,
+    )
+    .run(status, wamid, status);
+}
+function listMessages(phone, { limit = 50, beforeId = 0 } = {}) {
+  const n = Math.min(Math.max(Number(limit) || 50, 1), 200);
+  const rows = beforeId
+    ? d().prepare("SELECT * FROM messages WHERE phone = ? AND id < ? ORDER BY id DESC LIMIT ?").all(String(phone), Number(beforeId), n)
+    : d().prepare("SELECT * FROM messages WHERE phone = ? ORDER BY id DESC LIMIT ?").all(String(phone), n);
+  return rows.reverse().map((r) => ({
+    id: Number(r.id), direction: r.direction, sender: r.sender, text: r.text,
+    status: r.status, wamid: r.wamid, createdAt: Number(r.created_at),
+  }));
+}
+
 function healthCheck() {
   try {
     const row = d().prepare("SELECT 1 AS ok").get();
@@ -242,6 +293,9 @@ module.exports = {
   addHistory,
   getHistory,
   recordStatus,
+  addMessage,
+  updateMessageStatus,
+  listMessages,
   createOrder,
   getOrder,
   setPaymentLink,
