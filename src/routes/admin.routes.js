@@ -4,6 +4,7 @@ const { config } = require("../config/env");
 const storage = require("../services/storage.service");
 const whatsapp = require("../services/whatsapp.service");
 const dashboardHtml = require("../views/dashboard");
+const { HANDOFF_MAX_MS } = require('../services/chatbot.service');
 
 function safeEqual(a, b) {
   const aa = Buffer.from(String(a || ""));
@@ -270,4 +271,32 @@ router.post("/messages/customer", async (req, res) => {
     res.status(502).json({ ok: false, error: e.message });
   }
 });
+
+// ---------------- Human handoff ----------------
+router.get('/handoffs', async (_req, res, next) => {
+  try {
+    const open = await storage.listOpenHandoffs(Date.now() - HANDOFF_MAX_MS);
+    const orders = await storage.listOrders(300);
+    const handoffs = [];
+    for (const h of open) {
+      const history = await storage.getHistory(h.phone);
+      const order = orders.find((o) => o.phone === h.phone);
+      handoffs.push({
+        ...h,
+        name: order ? order.name : '',
+        messages: history.filter((m) => m.role === 'user').slice(-4).map((m) => m.text),
+      });
+    }
+    res.json({ handoffs });
+  } catch (e) { next(e); }
+});
+router.post('/handoffs/:phone/resolve', async (req, res, next) => {
+  try {
+    const to = phone(req.params.phone);
+    if (!to) return res.status(400).json({ error: 'Invalid phone number.' });
+    await storage.resolveHandoff(to);
+    res.json({ ok: true });
+  } catch (e) { next(e); }
+});
+
 module.exports = router;

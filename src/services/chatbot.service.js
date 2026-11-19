@@ -3,6 +3,13 @@ const llm = require("./llm.service");
 const payment = require("./payment.service");
 const { flavours, price, SIZES, CATALOGUE } = require("./catalogue");
 const v = require("../utils/validation");
+const { notifyOwner, dashboardLink } = require("./notify.service");
+
+
+// Words that ask for a person, and words that bring the bot back after a handoff.
+const HUMAN = ["human", "talk to shop owner", "support"];
+const RESUME = ["menu", "main menu", "hi", "hello", "hey", "start", "order now", "place an order", "cancel"];
+const HANDOFF_MAX_MS = 12 * 60 * 60 * 1000; // the bot returns by itself after 12 hours
 
 const MAIN_MENU =
   "Welcome to Sweet Crumbs! How can I help you today?\n[BUTTONS: Order now | Other Services]";
@@ -70,9 +77,14 @@ async function route(phone, text, t, s) {
     await storage.saveSession(phone, { state, draft });
 
   // ---- global commands ----
-  if (["human", "talk to shop owner", "support"].includes(t)) {
+  if (HUMAN.includes(t)) {
+    const orderRef = (s.draft && s.draft.lastOrder) || "";
+    await storage.openHandoff(phone, orderRef ? `Order ${orderRef}` : "Asked for the shop owner");
+    await notifyOwner(
+      `Customer needs a human\nPhone: +${phone}${orderRef ? `\nLast order: ${orderRef}` : ""}\nReply from the dashboard: ${dashboardLink() || "(open /admin/dashboard)"}`,
+    );
     await save("idle", {});
-    return "I can't send an automatic alert to the shop owner from here. Please contact the shop directly by phone or message, and mention your Order ID if you have one.\n[BUTTONS: Main menu | Place an Order]";
+    return "Thanks! I've sent your request to the shop owner, and they will reply here as soon as they can. I'll stay quiet so you can chat with them. Type MENU anytime to come back to me.\n[BUTTONS: Main menu]";
   }
   if (["menu", "main menu", "hi", "hello", "hey", "start"].includes(t)) {
     await save("idle", {});
@@ -339,6 +351,17 @@ async function handleMessage(phone, rawText) {
   // Remember when the customer last wrote (free replies are allowed for 24h).
   await storage.touchContact(phone);
   let reply;
+  const handoff = await storage.getHandoff(phone);
+const paused =
+  !!handoff && handoff.status === "open" && Date.now() - handoff.requestedAt < HANDOFF_MAX_MS;
+if (paused && !HUMAN.includes(t) && !RESUME.includes(t) && t !== "stop" && t !== "unsubscribe") {
+  // A person is handling this customer: stay silent and tell the owner a message arrived.
+  await notifyOwner(
+    `New message from +${phone} (waiting for a human):\n"${text.slice(0, 300)}"\n${dashboardLink()}`,
+  );
+  return null;
+}
+if (paused && RESUME.includes(t)) await storage.resolveHandoff(phone);
   if (t === "stop" || t === "unsubscribe") {
     await storage.setOptOut(phone, true);
     reply =
@@ -355,4 +378,4 @@ async function handleMessage(phone, rawText) {
   return reply;
 }
 
-module.exports = { handle: handleMessage, MAIN_MENU, PAST_DATE };
+module.exports = { handle: handleMessage, MAIN_MENU, PAST_DATE, HANDOFF_MAX_MS };

@@ -25,6 +25,13 @@ async function init() {
           at BIGINT
         );
 
+        CREATE TABLE IF NOT EXISTS handoffs (
+  phone TEXT PRIMARY KEY,
+  status TEXT,
+  requested_at BIGINT,
+  reason TEXT
+);
+
         CREATE TABLE IF NOT EXISTS contacts (
   phone TEXT PRIMARY KEY,
   last_inbound_at BIGINT DEFAULT 0,
@@ -324,6 +331,26 @@ async function setOrderField(orderId, field, value) {
   return r.rows[0] || null;
 }
 
+// ---- human handoff ----
+async function openHandoff(phone, reason) {
+  await query(
+    `INSERT INTO handoffs (phone, status, requested_at, reason) VALUES ($1, 'open', $2, $3)
+     ON CONFLICT (phone) DO UPDATE SET status = 'open', requested_at = EXCLUDED.requested_at, reason = EXCLUDED.reason`,
+    [phone, Date.now(), String(reason || "").slice(0, 200)],
+  );
+}
+async function getHandoff(phone) {
+  const r = (await query("SELECT * FROM handoffs WHERE phone = $1", [phone])).rows[0];
+  return r ? { phone: r.phone, status: r.status, requestedAt: Number(r.requested_at) || 0, reason: r.reason || "" } : null;
+}
+async function resolveHandoff(phone) {
+  await query("UPDATE handoffs SET status = 'resolved' WHERE phone = $1", [phone]);
+}
+async function listOpenHandoffs(sinceMs) {
+  const r = await query("SELECT * FROM handoffs WHERE status = 'open' AND requested_at > $1 ORDER BY requested_at DESC", [sinceMs]);
+  return r.rows.map((x) => ({ phone: x.phone, requestedAt: Number(x.requested_at) || 0, reason: x.reason || "" }));
+}
+
 async function healthCheck() {
   try {
     await query("SELECT 1");
@@ -361,4 +388,8 @@ module.exports = {
   setOptOut,
   listOrders,
   setOrderField,
+  openHandoff,
+  getHandoff,
+  resolveHandoff,
+  listOpenHandoffs,
 };

@@ -39,6 +39,8 @@ input,textarea{width:100%;font:inherit;color:var(--ink);background:var(--bg);bor
 .badge{display:inline-block;padding:2px 9px;border-radius:99px;font-size:12px;font-weight:600;border:1px solid currentColor}
 .b-ok{color:var(--ok)}.b-warn{color:var(--warn)}.b-bad{color:var(--bad)}.b-info{color:var(--info)}.b-mute{color:var(--mute)}
 .actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+.handoff{background:var(--card);border:2px solid var(--brand);border-radius:12px;padding:14px;margin-bottom:10px}
+.handoff blockquote{margin:8px 0 0;padding:6px 10px;border-left:3px solid var(--line);color:var(--mute);white-space:pre-wrap;word-break:break-word}
 .empty{text-align:center;color:var(--mute);padding:40px 0}
 .err{color:var(--bad);min-height:20px;margin-top:8px}
 .modal{position:fixed;inset:0;background:rgba(0,0,0,.5);display:flex;align-items:center;justify-content:center;padding:16px;z-index:10}
@@ -64,6 +66,7 @@ input,textarea{width:100%;font:inherit;color:var(--ink);background:var(--bg);bor
 </div>
 
 <main id="appView" class="hidden">
+  <div id="handoffs"></div>
   <div class="stats" id="stats"></div>
   <div class="bar" id="tabs"></div>
   <div class="bar"><input id="search" placeholder="Search by order ID, name or phone"></div>
@@ -87,7 +90,7 @@ input,textarea{width:100%;font:inherit;color:var(--ink);background:var(--bg);bor
 <script>
 (function(){
   var KEY_NAME = 'adminKey';
-  var orders = [], filter = 'all', business = 'Sweet Crumbs', timer = null, target = null;
+  var orders = [], handoffs = [], filter = 'all', business = 'Sweet Crumbs', timer = null, target = null;
   var $ = function(id){ return document.getElementById(id); };
 
   function getKey(){ try { return sessionStorage.getItem(KEY_NAME) || ''; } catch(e){ return window.__k || ''; } }
@@ -207,12 +210,36 @@ input,textarea{width:100%;font:inherit;color:var(--ink);background:var(--bg);bor
       c.appendChild(a); box.appendChild(c);
     });
   }
-  function render(){ renderStats(); renderTabs(); renderList(); }
+  function renderHandoffs(){
+    var box = $('handoffs'); box.textContent = '';
+    handoffs.forEach(function(h){
+      var c = el('div','handoff');
+      var top = el('div','row');
+      top.appendChild(el('span','oid','Needs your reply: ' + (h.name || ('+' + h.phone))));
+      top.appendChild(el('span','mute', new Date(h.requestedAt).toLocaleString()));
+      c.appendChild(top);
+      c.appendChild(el('div','mute','+' + h.phone + (h.reason ? '  \u00b7  ' + h.reason : '')));
+      (h.messages || []).forEach(function(m){ c.appendChild(el('blockquote','',m)); });
+      var a = el('div','actions');
+      var r = el('button','primary','Reply');
+      r.onclick = function(){ openModal({ name: h.name || 'Customer', phone: h.phone, order_id: h.reason || 'Handoff' }); };
+      a.appendChild(r);
+      var d = el('button','','Resolve (turn bot back on)');
+      d.onclick = function(){
+        d.disabled = true;
+        api('/handoffs/' + encodeURIComponent(h.phone) + '/resolve', { method:'POST', body:'{}' })
+          .then(load).catch(function(e){ alert(e.message); d.disabled = false; });
+      };
+      a.appendChild(d);
+      c.appendChild(a); box.appendChild(c);
+    });
+  }
+  function render(){ renderHandoffs(); renderStats(); renderTabs(); renderList(); }
 
   function load(){
-    return api('/orders').then(function(j){
-      orders = j.orders || []; business = j.businessName || business;
-      $('title').textContent = business + ' \\u00b7 Orders';
+    return Promise.all([api('/orders'), api('/handoffs')]).then(function(r){
+      orders = r[0].orders || []; business = r[0].businessName || business; handoffs = r[1].handoffs || [];
+      $('title').textContent = business + ' \\u00b7 Orders' + (handoffs.length ? ' (' + handoffs.length + ' need reply)' : '');
       render();
     }).catch(function(e){ if (e.message !== 'Wrong admin key') { $('list').textContent = ''; $('list').appendChild(el('div','empty',e.message)); } });
   }
@@ -228,11 +255,10 @@ input,textarea{width:100%;font:inherit;color:var(--ink);background:var(--bg);bor
     var k = $('key').value.trim();
     if (!k) return;
     setKey(k); $('loginErr').textContent = '';
-    api('/orders').then(function(j){
+    api('/orders').then(function(){
       $('key').value = ''; show(true);
-      orders = j.orders || []; business = j.businessName || business;
-      $('title').textContent = business + ' \\u00b7 Orders'; render();
       clearInterval(timer); timer = setInterval(load, 30000);
+      return load();
     }).catch(function(e){ clearKey(); $('loginErr').textContent = e.message; });
   }
 
@@ -266,9 +292,8 @@ input,textarea{width:100%;font:inherit;color:var(--ink);background:var(--bg);bor
   $('mSend').onclick = send;
 
   if (getKey()) {
-    api('/orders').then(function(j){
-      show(true); orders = j.orders || []; business = j.businessName || business;
-      $('title').textContent = business + ' \\u00b7 Orders'; render(); timer = setInterval(load, 30000);
+    api('/orders').then(function(){
+      show(true); timer = setInterval(load, 30000); return load();
     }).catch(function(){ show(false); });
   }
 })();

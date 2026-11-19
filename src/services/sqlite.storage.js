@@ -15,6 +15,7 @@ function init(dbPath = config.dbPath) {
     CREATE TABLE IF NOT EXISTS sessions (phone TEXT PRIMARY KEY, data TEXT);
     CREATE TABLE IF NOT EXISTS history (id INTEGER PRIMARY KEY AUTOINCREMENT, phone TEXT, role TEXT, text TEXT);
     CREATE TABLE IF NOT EXISTS message_status (id TEXT, status TEXT, at INTEGER);
+    CREATE TABLE IF NOT EXISTS handoffs (phone TEXT PRIMARY KEY, status TEXT, requested_at INTEGER, reason TEXT);
     CREATE TABLE IF NOT EXISTS orders (
       n INTEGER PRIMARY KEY AUTOINCREMENT,
       order_id TEXT, phone TEXT, name TEXT, mobile TEXT, flavour TEXT, size TEXT, qty INTEGER,
@@ -197,6 +198,24 @@ function setOrderField(orderId, field, value) {
   return getOrder(orderId);
 }
 
+// ---- human handoff ----
+function openHandoff(phone, reason) {
+  d().prepare(`INSERT INTO handoffs (phone, status, requested_at, reason) VALUES (?, 'open', ?, ?)
+    ON CONFLICT(phone) DO UPDATE SET status = 'open', requested_at = excluded.requested_at, reason = excluded.reason`)
+    .run(phone, Date.now(), String(reason || '').slice(0, 200));
+}
+function getHandoff(phone) {
+  const r = d().prepare('SELECT * FROM handoffs WHERE phone = ?').get(phone);
+  return r ? { phone: r.phone, status: r.status, requestedAt: Number(r.requested_at) || 0, reason: r.reason || '' } : null;
+}
+function resolveHandoff(phone) {
+  d().prepare("UPDATE handoffs SET status = 'resolved' WHERE phone = ?").run(phone);
+}
+function listOpenHandoffs(sinceMs) {
+  return d().prepare("SELECT * FROM handoffs WHERE status = 'open' AND requested_at > ? ORDER BY requested_at DESC").all(sinceMs)
+    .map((r) => ({ phone: r.phone, requestedAt: Number(r.requested_at) || 0, reason: r.reason || '' }));
+}
+
 function healthCheck() {
   try {
     const row = d().prepare("SELECT 1 AS ok").get();
@@ -235,4 +254,8 @@ module.exports = {
   setOptOut,
   listOrders,
   setOrderField,
+  openHandoff,
+  getHandoff,
+  resolveHandoff,
+  listOpenHandoffs,
 };

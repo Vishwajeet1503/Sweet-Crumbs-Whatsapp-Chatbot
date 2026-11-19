@@ -43,7 +43,7 @@ test("unclear text -> not sure reply with buttons", async () => {
 
 test("HUMAN does not falsely claim notification", async () => {
   const r = await say("HUMAN");
-  assert.match(r, /can't send an automatic alert/);
+  assert.match(r, /sent your request to the shop owner/);
 });
 test("quantity above 10 rejected", async () => {
   await say("Place an Order");

@@ -7,6 +7,6 @@ async function handleInteractive(msg) {
   const title = (i.button_reply && i.button_reply.title) || (i.list_reply && i.list_reply.title) || '';
   if (!title) return;
   const reply = await chatbot.handle(msg.from, title);
-  await whatsapp.sendReply(msg.from, reply);
+    if (reply) await whatsapp.sendReply(msg.from, reply);
 }
 module.exports = { handleInteractive };
