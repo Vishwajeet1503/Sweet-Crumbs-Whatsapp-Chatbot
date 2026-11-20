@@ -3,6 +3,7 @@ const crypto = require("crypto");
 const { config } = require("../config/env");
 const storage = require("../services/storage.service");
 const whatsapp = require("../services/whatsapp.service");
+const orderStatus = require("../services/orderstatus.service");
 const dashboardHtml = require("../views/dashboard");
 const { HANDOFF_MAX_MS } = require("../services/chatbot.service");
 
@@ -224,9 +225,15 @@ router.post("/orders/:id/action", async (req, res, next) => {
     const order = await storage.getOrder(id);
     if (!order) return res.status(404).json({ error: "Order not found." });
     let updated = order;
-    for (const [field, value] of fn(order))
+    const changes = fn(order);
+    const changed = changes.some(([field, value]) => order[field] !== value);
+    for (const [field, value] of changes)
       updated = await storage.setOrderField(id, field, value);
-    res.json({ ok: true, order: updated });
+    // Tell the customer only when something really changed (a double click sends nothing twice).
+    const customerNotified = changed
+      ? await orderStatus.notifyCustomer(String(req.body.action), updated)
+      : "unchanged";
+    res.json({ ok: true, order: updated, customerNotified });
   } catch (e) {
     next(e);
   }

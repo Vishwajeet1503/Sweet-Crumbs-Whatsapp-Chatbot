@@ -221,7 +221,13 @@ input,textarea{width:100%;font:inherit;color:var(--ink);background:var(--bg);bor
       if (confirmText && !confirm(confirmText)) return;
       b.disabled = true;
       api('/orders/' + encodeURIComponent(order.order_id) + '/action', { method:'POST', body: JSON.stringify({ action: action }) })
-        .then(load).catch(function(e){ alert(e.message); b.disabled = false; });
+        .then(function(r){
+          var n = r.customerNotified;
+          if (n === 'window_closed') alert('Order updated. The customer was NOT messaged because the 24-hour WhatsApp window is closed. Use "Message customer" if you want to tell them.');
+          else if (n === 'failed') alert('Order updated, but the WhatsApp message to the customer failed. Use "Message customer" to tell them.');
+          else if (n === 'opted_out') alert('Order updated. This customer replied STOP, so no message was sent.');
+          return load();
+        }).catch(function(e){ alert(e.message); b.disabled = false; });
     };
     return b;
   }
