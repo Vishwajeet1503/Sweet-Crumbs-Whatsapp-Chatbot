@@ -23,6 +23,17 @@ function init(dbPath = config.dbPath) {
     );
     CREATE UNIQUE INDEX IF NOT EXISTS messages_wamid_uq ON messages(wamid) WHERE wamid IS NOT NULL;
     CREATE INDEX IF NOT EXISTS messages_phone_idx ON messages(phone, id);
+    CREATE TABLE IF NOT EXISTS notifications (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      type TEXT NOT NULL,
+      ref_id TEXT NOT NULL,
+      title TEXT,
+      body TEXT,
+      created_at INTEGER NOT NULL,
+      read_at INTEGER
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS notifications_ref_uq ON notifications(type, ref_id);
+    CREATE TABLE IF NOT EXISTS conversation_reads (phone TEXT PRIMARY KEY, last_read_id INTEGER);
     CREATE TABLE IF NOT EXISTS contacts (phone TEXT PRIMARY KEY, last_inbound_at INTEGER, opted_out INTEGER DEFAULT 0);
     CREATE TABLE IF NOT EXISTS sessions (phone TEXT PRIMARY KEY, data TEXT);
     CREATE TABLE IF NOT EXISTS history (id INTEGER PRIMARY KEY AUTOINCREMENT, phone TEXT, role TEXT, text TEXT);
@@ -356,6 +367,113 @@ function listMessages(phone, { limit = 50, beforeId = 0 } = {}) {
   }));
 }
 
+// ---- dashboard notifications (one per order: the unique key stops duplicates) ----
+function addNotification(n) {
+  const r = d()
+    .prepare(
+      "INSERT INTO notifications (type, ref_id, title, body, created_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
+    )
+    .run(
+      n.type,
+      String(n.refId),
+      String(n.title || "").slice(0, 200),
+      String(n.body || "").slice(0, 1000),
+      Date.now(),
+    );
+  return { inserted: r.changes === 1 };
+}
+function listNotifications(limit = 30) {
+  return d()
+    .prepare("SELECT * FROM notifications ORDER BY id DESC LIMIT ?")
+    .all(Math.min(Math.max(Number(limit) || 30, 1), 100))
+    .map((r) => ({
+      id: Number(r.id),
+      type: r.type,
+      refId: r.ref_id,
+      title: r.title,
+      body: r.body,
+      createdAt: Number(r.created_at),
+      read: r.read_at != null,
+    }));
+}
+function countUnreadNotifications() {
+  return Number(
+    d()
+      .prepare("SELECT COUNT(*) AS c FROM notifications WHERE read_at IS NULL")
+      .get().c,
+  );
+}
+function markNotificationsRead(ids) {
+  const now = Date.now();
+  if (ids === "all")
+    d()
+      .prepare("UPDATE notifications SET read_at = ? WHERE read_at IS NULL")
+      .run(now);
+  else
+    for (const id of ids)
+      d()
+        .prepare(
+          "UPDATE notifications SET read_at = ? WHERE id = ? AND read_at IS NULL",
+        )
+        .run(now, Number(id));
+}
+
+// ---- inbox: handoff conversations with last message and unread count ----
+function listHandoffs(sinceMs) {
+  return d()
+    .prepare(
+      "SELECT * FROM handoffs WHERE requested_at > ? ORDER BY requested_at DESC",
+    )
+    .all(sinceMs)
+    .map((r) => ({
+      phone: r.phone,
+      status: r.status,
+      requestedAt: Number(r.requested_at) || 0,
+      reason: r.reason || "",
+    }));
+}
+function conversationMeta(phone, sinceMs) {
+  const p = String(phone);
+  const last = d()
+    .prepare("SELECT * FROM messages WHERE phone = ? ORDER BY id DESC LIMIT 1")
+    .get(p);
+  const unread = d()
+    .prepare(
+      "SELECT COUNT(*) AS c FROM messages WHERE phone = ? AND direction = 'in' AND id > COALESCE((SELECT last_read_id FROM conversation_reads WHERE phone = ?), 0)",
+    )
+    .get(p, p).c;
+  const replied = d()
+    .prepare(
+      "SELECT 1 AS x FROM messages WHERE phone = ? AND sender = 'admin' AND created_at >= ? LIMIT 1",
+    )
+    .get(p, sinceMs);
+  return {
+    last: last
+      ? {
+          id: Number(last.id),
+          text: last.text,
+          sender: last.sender,
+          direction: last.direction,
+          createdAt: Number(last.created_at),
+          status: last.status,
+        }
+      : null,
+    unread: Number(unread),
+    adminReplied: !!replied,
+  };
+}
+function markConversationRead(phone) {
+  const p = String(phone);
+  const m =
+    d().prepare("SELECT MAX(id) AS m FROM messages WHERE phone = ?").get(p).m ||
+    0;
+  d()
+    .prepare(
+      "INSERT INTO conversation_reads (phone, last_read_id) VALUES (?, ?) ON CONFLICT(phone) DO UPDATE SET last_read_id = excluded.last_read_id",
+    )
+    .run(p, m);
+}
+
 function healthCheck() {
   try {
     const row = d().prepare("SELECT 1 AS ok").get();
@@ -388,6 +506,13 @@ module.exports = {
   addMessage,
   updateMessageStatus,
   listMessages,
+  addNotification,
+  listNotifications,
+  countUnreadNotifications,
+  markNotificationsRead,
+  listHandoffs,
+  conversationMeta,
+  markConversationRead,
   createOrder,
   getOrder,
   setPaymentLink,

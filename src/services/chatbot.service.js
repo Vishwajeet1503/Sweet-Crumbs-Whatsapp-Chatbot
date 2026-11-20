@@ -267,6 +267,17 @@ const flows = {
       address: d.address,
       message: d.message,
     });
+    // Dashboard notification: never blocks the order; unique per order id, so webhook retries cannot duplicate it.
+    try {
+      await storage.addNotification({
+        type: "new_order",
+        refId: order.order_id,
+        title: `New order ${order.order_id}`,
+        body: `${d.name} - ${order.flavour || ""} ${order.size || ""} x${order.qty || 1} - Rs ${order.total}`,
+      });
+    } catch (e) {
+      console.error("NOTIFICATION ERROR", e.message);
+    }
     const link = await payment.createPaymentLink(order);
     if (!link.ok)
       return `Your order ${order.order_id} is saved (Total ${rs(order.total)}), but I could not create the payment link right now. Please type HUMAN and the shop owner will help.\n[BUTTONS: Main menu | Talk to Shop Owner]`;
