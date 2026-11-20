@@ -30,8 +30,19 @@ function createApp() {
   app.use("/webhook", webhookRoutes);
   app.use("/admin", adminRoutes);
   app.use((err, _req, res, _next) => {
-    logger.error("http error", { error: err.message });
-    res.sendStatus(400);
+    logger.error("http error", { path: _req.path, error: err.message });
+    console.error(
+      "HTTP ERROR",
+      _req.method,
+      _req.path,
+      err.stack || err.message,
+    );
+    const bad = err.type === "entity.parse.failed" || err.status === 400;
+    res
+      .status(bad ? 400 : 500)
+      .json({
+        error: bad ? "Bad request." : "Server error. Check the Vercel logs.",
+      });
   });
   return app;
 }

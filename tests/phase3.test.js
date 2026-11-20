@@ -1,11 +1,10 @@
 const { test } = require("node:test");
 const assert = require("node:assert");
-process.env.DB_DRIVER = "sqlite";
-process.env.SQLITE_PATH = ":memory:";
+require("./helpers"); // sets test env vars
 const storage = require("../src/services/storage.service");
 
 test("notifications: unique per order, unread count, mark read", async () => {
-  await storage.init();
+  storage.init(":memory:");
   const a = await storage.addNotification({ type: "new_order", refId: "O-1", title: "t", body: "b" });
   const b = await storage.addNotification({ type: "new_order", refId: "O-1", title: "t", body: "b" });
   assert.equal(a.inserted, true);
