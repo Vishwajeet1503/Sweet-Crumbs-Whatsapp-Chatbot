@@ -5,11 +5,24 @@ const { flavours, price, SIZES, CATALOGUE } = require("./catalogue");
 const v = require("../utils/validation");
 const { notifyOwner, dashboardLink } = require("./notify.service");
 
-
 // Words that ask for a person, and words that bring the bot back after a handoff.
 const HUMAN = ["human", "talk to shop owner", "support"];
-const RESUME = ["menu", "main menu", "hi", "hello", "hey", "start", "order now", "place an order", "cancel"];
+const RESUME = [
+  "menu",
+  "main menu",
+  "hi",
+  "hello",
+  "hey",
+  "start",
+  "order now",
+  "place an order",
+  "cancel",
+];
 const HANDOFF_MAX_MS = 12 * 60 * 60 * 1000; // the bot returns by itself after 12 hours
+
+// An unfinished order is dropped when the customer comes back after this long (default 30 minutes).
+const sessionTimeoutMs = () =>
+  Number(process.env.SESSION_TIMEOUT_MS) || 30 * 60 * 1000;
 
 const MAIN_MENU =
   "Welcome to Sweet Crumbs! How can I help you today?\n[BUTTONS: Order now | Other Services]";
@@ -79,7 +92,10 @@ async function route(phone, text, t, s) {
   // ---- global commands ----
   if (HUMAN.includes(t)) {
     const orderRef = (s.draft && s.draft.lastOrder) || "";
-    await storage.openHandoff(phone, orderRef ? `Order ${orderRef}` : "Asked for the shop owner");
+    await storage.openHandoff(
+      phone,
+      orderRef ? `Order ${orderRef}` : "Asked for the shop owner",
+    );
     await notifyOwner(
       `Customer needs a human\nPhone: +${phone}${orderRef ? `\nLast order: ${orderRef}` : ""}\nReply from the dashboard: ${dashboardLink() || "(open /admin/dashboard)"}`,
     );
@@ -359,27 +375,50 @@ async function handleMessage(phone, rawText) {
   const t = norm(text);
   const s = await storage.getSession(phone);
   await storage.addHistory(phone, "user", text);
+  const before = await storage.getContact(phone); // read before touchContact overwrites it
   // Remember when the customer last wrote (free replies are allowed for 24h).
   await storage.touchContact(phone);
   let reply;
   const handoff = await storage.getHandoff(phone);
-const paused =
-  !!handoff && handoff.status === "open" && Date.now() - handoff.requestedAt < HANDOFF_MAX_MS;
-if (paused && !HUMAN.includes(t) && !RESUME.includes(t) && t !== "stop" && t !== "unsubscribe") {
-  // A person is handling this customer: stay silent and tell the owner a message arrived.
-  await notifyOwner(
-    `New message from +${phone} (waiting for a human):\n"${text.slice(0, 300)}"\n${dashboardLink()}`,
-  );
-  return null;
-}
-if (paused && RESUME.includes(t)) await storage.resolveHandoff(phone);
+  const paused =
+    !!handoff &&
+    handoff.status === "open" &&
+    Date.now() - handoff.requestedAt < HANDOFF_MAX_MS;
+  if (
+    paused &&
+    !HUMAN.includes(t) &&
+    !RESUME.includes(t) &&
+    t !== "stop" &&
+    t !== "unsubscribe"
+  ) {
+    // A person is handling this customer: stay silent and tell the owner a message arrived.
+    await notifyOwner(
+      `New message from +${phone} (waiting for a human):\n"${text.slice(0, 300)}"\n${dashboardLink()}`,
+    );
+    return null;
+  }
+  if (paused && RESUME.includes(t)) await storage.resolveHandoff(phone);
   if (t === "stop" || t === "unsubscribe") {
     await storage.setOptOut(phone, true);
     reply =
       "You have been unsubscribed from promotional messages. Reply START anytime to subscribe again.\n[BUTTONS: Main menu | Place an Order]";
   } else {
     if (t === "start") await storage.setOptOut(phone, false);
-    reply = await routeWithCancel(phone, text, t, s);
+    const idleMs =
+      before && before.lastInboundAt ? Date.now() - before.lastInboundAt : 0;
+    if (
+      s.state !== "idle" &&
+      idleMs > sessionTimeoutMs() &&
+      !RESUME.includes(t) &&
+      !HUMAN.includes(t)
+    ) {
+      // Stuck mid-order and gone quiet: reset so an old answer is not read as the next step.
+      await storage.saveSession(phone, { state: "idle", draft: {} });
+      reply =
+        "Welcome back! It has been a while, so I cleared your unfinished order. How can I help you today?\n[BUTTONS: Order now | Other Services]";
+    } else {
+      reply = await routeWithCancel(phone, text, t, s);
+    }
   }
   await storage.addHistory(
     phone,
@@ -389,4 +428,9 @@ if (paused && RESUME.includes(t)) await storage.resolveHandoff(phone);
   return reply;
 }
 
-module.exports = { handle: handleMessage, MAIN_MENU, PAST_DATE, HANDOFF_MAX_MS };
+module.exports = {
+  handle: handleMessage,
+  MAIN_MENU,
+  PAST_DATE,
+  HANDOFF_MAX_MS,
+};
