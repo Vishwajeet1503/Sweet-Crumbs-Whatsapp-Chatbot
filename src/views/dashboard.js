@@ -469,14 +469,14 @@ input,textarea{width:100%;font:inherit;color:var(--ink);background:var(--bg);bor
     $('sound').textContent = 'Sound: ' + (soundOn ? 'On' : 'Off');
     if (!loggedIn) { closePanel(); current = null; }
   }
-  function logout(){ clearKey(); clearInterval(timer); show(false); $('loginErr').textContent = 'Please enter the admin key.'; }
+  function logout(){ clearKey(); stopPolling(); lastParts = null; show(false); $('loginErr').textContent = 'Please enter the admin key.'; }
   function login(){
     var k = $('key').value.trim();
     if (!k) return;
     setKey(k); $('loginErr').textContent = '';
     api('/orders').then(function(){
       $('key').value = ''; show(true);
-      clearInterval(timer); timer = setInterval(load, 30000);
+      startPolling();
       return load();
     }).catch(function(e){ clearKey(); $('loginErr').textContent = e.message; });
   }
@@ -502,10 +502,36 @@ input,textarea{width:100%;font:inherit;color:var(--ink);background:var(--bg);bor
       .catch(function(e){ $('mErr').textContent = e.message; $('mSend').disabled = false; });
   }
 
-  setInterval(function(){
-    if (document.hidden || !getKey() || $('appView').classList.contains('hidden')) return;
-    loadInbox().then(loadNotifs).then(function(){ return loadThread(false); }).catch(function(){});
-  }, 10000);
+
+  // ----- live updates: ask "what changed?" every 5 s, reload only that part -----
+  var lastParts = null, polls = 0, failures = 0;
+  function pollOnce(){
+    if (document.hidden || !getKey()) return Promise.resolve();
+    return api('/events').then(function(r){
+      failures = 0; polls++;
+      var p = r.parts, o = lastParts; lastParts = p;
+      if (!o) return;
+      var jobs = [];
+      var full = polls % 12 === 0;   // safety refresh about once a minute
+      if (full || p.orders !== o.orders) jobs.push(api('/orders').then(function(x){ orders = x.orders || []; business = x.businessName || business; render(); }));
+      if (full || p.messages !== o.messages || p.handoffs !== o.handoffs) jobs.push(loadInbox());
+      if (full || p.notifications !== o.notifications) jobs.push(loadNotifs());
+      if (current && (p.messages !== o.messages)) jobs.push(loadThread(false));
+      return Promise.all(jobs);
+    }).catch(function(e){ failures++; });
+  }
+  function startPolling(){
+    stopPolling(); lastParts = null; polls = 0;
+    timer = true;
+    pollOnce().then(function(){ if (timer) tick(); });   // first call only records the starting point
+    function tick(){
+      timer = setTimeout(function(){
+        pollOnce().then(function(){ if (timer) tick(); });
+      }, failures ? Math.min(5000 * Math.pow(2, failures), 60000) : 5000);
+    }
+  }
+  function stopPolling(){ clearTimeout(timer); timer = null; }
+  document.addEventListener('visibilitychange', function(){ if (!document.hidden && timer) pollOnce(); });
 
   $('loginBtn').onclick = login;
   $('key').onkeydown = function(e){ if (e.key === 'Enter') login(); };
@@ -531,7 +557,7 @@ input,textarea{width:100%;font:inherit;color:var(--ink);background:var(--bg);bor
 
   if (getKey()) {
     api('/orders').then(function(){
-      show(true); timer = setInterval(load, 30000); return load();
+      show(true); startPolling(); return load();
     }).catch(function(){ show(false); });
   }
 })();
