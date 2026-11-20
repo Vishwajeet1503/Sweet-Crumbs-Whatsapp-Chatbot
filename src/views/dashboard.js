@@ -57,6 +57,9 @@ input,textarea{width:100%;font:inherit;color:var(--ink);background:var(--bg);bor
 .ptabs button{flex:1;border:none;border-radius:0;border-bottom:2px solid transparent;background:none}
 .ptabs button.on{border-bottom-color:var(--brand);font-weight:700}
 .scroll{overflow-y:auto;flex:1;min-height:0}
+.chips{display:flex;gap:6px;padding:8px 14px;border-bottom:1px solid var(--line);flex-wrap:wrap}
+.chips button{padding:3px 10px;font-size:13px;border-radius:99px}
+.chips button.on{background:var(--ink);color:var(--bg);border-color:var(--ink)}
 .pfoot{padding:8px 14px;border-top:1px solid var(--line);text-align:right}
 .nt{padding:10px 14px;border-bottom:1px solid var(--line);cursor:pointer}
 .nt.unread{background:var(--bg);border-left:3px solid var(--brand)}
@@ -84,6 +87,7 @@ input,textarea{width:100%;font:inherit;color:var(--ink);background:var(--bg);bor
 <body>
 <header>
   <h1 id="title">Orders</h1>
+  <button id="sound" class="hidden" title="Beep when something new arrives">Sound: On</button>
   <button id="refresh" class="hidden">Refresh</button>
   <button id="logout" class="hidden">Log out</button>
 </header>
@@ -114,6 +118,7 @@ input,textarea{width:100%;font:inherit;color:var(--ink);background:var(--bg);bor
       <button id="tabChats" class="on">Chats <span id="chatDot" class="dot hidden"></span></button>
       <button id="tabOrders">New orders <span id="ordDot" class="dot hidden"></span></button>
     </div>
+    <div class="chips" id="chips"></div>
     <div class="scroll" id="inboxList"></div>
     <div class="scroll hidden" id="notifList"></div>
     <div class="pfoot hidden" id="notifFoot"><button id="markAll">Mark all as read</button></div>
@@ -150,7 +155,7 @@ input,textarea{width:100%;font:inherit;color:var(--ink);background:var(--bg);bor
 <script>
 (function(){
   var KEY_NAME = 'adminKey';
-  var orders = [], inbox = [], notifs = [], notifUnread = 0, tab = 'chats', current = null, filter = 'all', business = 'Sweet Crumbs', timer = null, target = null;
+  var orders = [], inbox = [], notifs = [], notifUnread = 0, tab = 'chats', stFilter = 'all', current = null, filter = 'all', business = 'Sweet Crumbs', timer = null, target = null;
   var $ = function(id){ return document.getElementById(id); };
 
   function getKey(){ try { return sessionStorage.getItem(KEY_NAME) || ''; } catch(e){ return window.__k || ''; } }
@@ -300,9 +305,10 @@ input,textarea{width:100%;font:inherit;color:var(--ink);background:var(--bg);bor
   }
   function renderInbox(){
     var box = $('inboxList'); box.textContent = '';
-    updateFab();
-    if (!inbox.length) { box.appendChild(el('div','empty','No one needs help right now.')); return; }
-    inbox.forEach(function(c){
+    updateFab(); renderChips();
+    var shown = inbox.filter(function(c){ return stFilter === 'all' || c.status === stFilter; });
+    if (!shown.length) { box.appendChild(el('div','empty', inbox.length ? 'No ' + stName(stFilter).toLowerCase() + ' chats.' : 'No one needs help right now.')); return; }
+    shown.forEach(function(c){
       var d = el('div', 'conv' + (c.phone === current ? ' sel' : ''));
       var top = el('div','top');
       top.appendChild(el('span','nm', c.name || ('+' + c.phone)));
@@ -318,6 +324,15 @@ input,textarea{width:100%;font:inherit;color:var(--ink);background:var(--bg);bor
       if (c.unread) d.appendChild(el('span','dot', c.unread + ' new'));
       d.onclick = function(){ openChat(c.phone); };
       box.appendChild(d);
+    });
+  }
+  function renderChips(){
+    var box = $('chips'); box.textContent = '';
+    [['all','All'],['pending','Pending'],['active','Active'],['resolved','Resolved']].forEach(function(f){
+      var n = f[0] === 'all' ? inbox.length : inbox.filter(function(c){ return c.status === f[0]; }).length;
+      var b = el('button', stFilter === f[0] ? 'on' : '', f[1] + ' ' + n);
+      b.onclick = function(){ stFilter = f[0]; renderInbox(); };
+      box.appendChild(b);
     });
   }
   function conv(){ return inbox.filter(function(c){ return c.phone === current; })[0]; }
@@ -386,10 +401,22 @@ input,textarea{width:100%;font:inherit;color:var(--ink);background:var(--bg);bor
 
 
   // ----- floating chat icon, badge, notifications -----
+  var lastTotal = null, soundOn = true, actx = null;
+  try { soundOn = localStorage.getItem('sound') !== 'off'; } catch(e){}
+  function beep(){
+    try {
+      actx = actx || new (window.AudioContext || window.webkitAudioContext)();
+      var o = actx.createOscillator(), g = actx.createGain();
+      o.frequency.value = 880; g.gain.value = 0.08; o.connect(g); g.connect(actx.destination);
+      o.start(); o.stop(actx.currentTime + 0.18);
+    } catch(e){}
+  }
   function chatUnread(){ return inbox.reduce(function(n, c){ return n + c.unread; }, 0); }
   function setDot(id, n){ var d = $(id); d.textContent = n > 99 ? '99+' : String(n); d.classList.toggle('hidden', !n); }
   function updateFab(){
     var c = chatUnread(), total = c + notifUnread;
+    if (lastTotal !== null && total > lastTotal && soundOn) beep();
+    lastTotal = total;
     setDot('fabBadge', total); setDot('chatDot', c); setDot('ordDot', notifUnread);
     document.title = (total ? '(' + total + ') ' : '') + 'Orders Dashboard';
   }
@@ -418,6 +445,7 @@ input,textarea{width:100%;font:inherit;color:var(--ink);background:var(--bg);bor
     tab = t;
     $('tabChats').classList.toggle('on', t === 'chats'); $('tabOrders').classList.toggle('on', t === 'orders');
     $('inboxList').classList.toggle('hidden', t !== 'chats');
+    $('chips').classList.toggle('hidden', t !== 'chats');
     $('notifList').classList.toggle('hidden', t !== 'orders');
     $('notifFoot').classList.toggle('hidden', t !== 'orders');
   }
@@ -437,6 +465,8 @@ input,textarea{width:100%;font:inherit;color:var(--ink);background:var(--bg);bor
     $('refresh').classList.toggle('hidden', !loggedIn);
     $('logout').classList.toggle('hidden', !loggedIn);
     $('fab').classList.toggle('hidden', !loggedIn);
+    $('sound').classList.toggle('hidden', !loggedIn);
+    $('sound').textContent = 'Sound: ' + (soundOn ? 'On' : 'Off');
     if (!loggedIn) { closePanel(); current = null; }
   }
   function logout(){ clearKey(); clearInterval(timer); show(false); $('loginErr').textContent = 'Please enter the admin key.'; }
@@ -485,6 +515,10 @@ input,textarea{width:100%;font:inherit;color:var(--ink);background:var(--bg);bor
   $('mCancel').onclick = function(){ $('modal').classList.add('hidden'); };
   $('mSend').onclick = send;
   $('fab').onclick = function(){ $('panel').classList.contains('hidden') ? openPanel() : closePanel(); };
+  $('sound').onclick = function(){
+    soundOn = !soundOn; try { localStorage.setItem('sound', soundOn ? 'on' : 'off'); } catch(e){}
+    $('sound').textContent = 'Sound: ' + (soundOn ? 'On' : 'Off'); if (soundOn) beep();
+  };
   $('pClose').onclick = closePanel;
   $('chBack').onclick = backToList;
   $('tabChats').onclick = function(){ setTab('chats'); };

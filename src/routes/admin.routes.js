@@ -367,7 +367,14 @@ router.get("/inbox", async (_req, res, next) => {
         rank[a.status] - rank[b.status] ||
         ((b.lastMessage && b.lastMessage.createdAt) || b.requestedAt) - ((a.lastMessage && a.lastMessage.createdAt) || a.requestedAt),
     );
-    res.json({ conversations, unreadTotal: conversations.reduce((n, c) => n + c.unread, 0) });
+    const counts = { pending: 0, active: 0, resolved: 0 };
+    for (const c of conversations) counts[c.status]++;
+    const want = String(_req.query.status || "");
+    res.json({
+      conversations: counts[want] === undefined ? conversations : conversations.filter((c) => c.status === want),
+      counts,
+      unreadTotal: conversations.reduce((n, c) => n + c.unread, 0),
+    });
   } catch (e) { next(e); }
 });
 router.post("/conversations/:phone/read", async (req, res, next) => {
