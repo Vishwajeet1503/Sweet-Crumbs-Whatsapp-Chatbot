@@ -605,6 +605,45 @@ async function markConversationRead(phone) {
   );
 }
 
+// ---- cheap "did anything change?" fingerprint for dashboard polling ----
+async function eventsParts() {
+  const m = (
+    await query("SELECT COALESCE(MAX(id), 0) AS a, COUNT(*) AS c FROM messages")
+  ).rows[0];
+  const st = (
+    await query(
+      "SELECT status, COUNT(*) AS c FROM messages WHERE direction = 'out' AND sender = 'admin' GROUP BY status ORDER BY status",
+    )
+  ).rows;
+  const n = (
+    await query(
+      "SELECT COALESCE(MAX(id), 0) AS a, COUNT(*) AS u FROM notifications WHERE read_at IS NULL",
+    )
+  ).rows[0];
+  const o = (
+    await query(
+      "SELECT order_status, payment_status, delivery_status, COUNT(*) AS c, MAX(n) AS m FROM orders GROUP BY 1, 2, 3 ORDER BY 1, 2, 3",
+    )
+  ).rows;
+  const h = (
+    await query(
+      "SELECT COALESCE(MAX(requested_at), 0) AS a, COUNT(*) AS c, COALESCE(SUM(CASE WHEN status = 'open' THEN 1 ELSE 0 END), 0) AS o FROM handoffs",
+    )
+  ).rows[0];
+  return {
+    messages: [m.a, m.c, st.map((x) => x.status + x.c).join(",")].join("."),
+    notifications: [n.a, n.u].join("."),
+    orders: o
+      .map((x) =>
+        [x.order_status, x.payment_status, x.delivery_status, x.c, x.m].join(
+          ":",
+        ),
+      )
+      .join(","),
+    handoffs: [h.a, h.c, h.o].join("."),
+  };
+}
+
 async function healthCheck() {
   try {
     await query("SELECT 1");
@@ -636,6 +675,7 @@ module.exports = {
   addMessage,
   updateMessageStatus,
   listMessages,
+  eventsParts,
   addNotification,
   listNotifications,
   countUnreadNotifications,

@@ -72,3 +72,26 @@ test("notifications API: list, validation, mark read", async () => {
   r = await (await admin("/admin/notifications")).json();
   assert.equal(r.unread, 0);
 });
+
+test("events: token changes only when something changed", async () => {
+  const a = await (await admin("/admin/events")).json();
+  assert.equal(a.changed, true); // no "since" given
+  const same = await (await admin(`/admin/events?since=${encodeURIComponent(a.token)}`)).json();
+  assert.equal(same.changed, false);
+
+  await storage.addMessage({ phone: P, direction: "in", sender: "customer", text: "new message", wamid: "ev1" });
+  let b = await (await admin(`/admin/events?since=${encodeURIComponent(a.token)}`)).json();
+  assert.equal(b.changed, true);
+  assert.notEqual(b.parts.messages, a.parts.messages);
+  assert.equal(b.parts.orders, a.parts.orders);
+
+  await storage.addNotification({ type: "new_order", refId: "O-77", title: "t", body: "b" });
+  const c = await (await admin(`/admin/events?since=${encodeURIComponent(b.token)}`)).json();
+  assert.notEqual(c.parts.notifications, b.parts.notifications);
+
+  await storage.resolveHandoff(P);
+  const d = await (await admin(`/admin/events?since=${encodeURIComponent(c.token)}`)).json();
+  assert.notEqual(d.parts.handoffs, c.parts.handoffs);
+
+  assert.equal((await realFetch(`${base}/admin/events`)).status, 401);
+});

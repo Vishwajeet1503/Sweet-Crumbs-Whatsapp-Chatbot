@@ -4,7 +4,7 @@ const { config } = require("../config/env");
 const storage = require("../services/storage.service");
 const whatsapp = require("../services/whatsapp.service");
 const dashboardHtml = require("../views/dashboard");
-const { HANDOFF_MAX_MS } = require('../services/chatbot.service');
+const { HANDOFF_MAX_MS } = require("../services/chatbot.service");
 
 function safeEqual(a, b) {
   const aa = Buffer.from(String(a || ""));
@@ -25,9 +25,14 @@ async function authenticate(req, res, next) {
     const ip = clientIp(req);
     if (await storage.authLocked(ip)) {
       res.set("Retry-After", "900");
-      return res.status(429).json({ error: "Too many wrong keys. Try again in 15 minutes." });
+      return res
+        .status(429)
+        .json({ error: "Too many wrong keys. Try again in 15 minutes." });
     }
-    if (!config.adminApiKey || !safeEqual(req.get("x-admin-api-key"), config.adminApiKey)) {
+    if (
+      !config.adminApiKey ||
+      !safeEqual(req.get("x-admin-api-key"), config.adminApiKey)
+    ) {
       await storage.authFailed(ip);
       return res.sendStatus(401);
     }
@@ -55,11 +60,9 @@ function phone(value) {
 function validateTemplate(req, res) {
   const { templateName, language = "en_US", bodyParams = [] } = req.body || {};
   if (!/^[a-z0-9_]{1,512}$/.test(String(templateName || ""))) {
-    res
-      .status(400)
-      .json({
-        error: "templateName must be a valid approved Meta template name.",
-      });
+    res.status(400).json({
+      error: "templateName must be a valid approved Meta template name.",
+    });
     return null;
   }
   if (!/^[a-z]{2}_[A-Z]{2}$/.test(String(language))) {
@@ -71,11 +74,9 @@ function validateTemplate(req, res) {
     bodyParams.length > 10 ||
     bodyParams.some((x) => typeof x !== "string" && typeof x !== "number")
   ) {
-    res
-      .status(400)
-      .json({
-        error: "bodyParams must be an array of up to 10 text/number values.",
-      });
+    res.status(400).json({
+      error: "bodyParams must be an array of up to 10 text/number values.",
+    });
     return null;
   }
   return { templateName, language, bodyParams };
@@ -95,11 +96,9 @@ router.post("/messages/send", async (req, res) => {
   if (!t) return;
   const to = phone(req.body.to);
   if (!to)
-    return res
-      .status(400)
-      .json({
-        error: "to must be a phone number with country code (8-15 digits).",
-      });
+    return res.status(400).json({
+      error: "to must be a phone number with country code (8-15 digits).",
+    });
   try {
     const result = await whatsapp.sendTemplate(
       to,
@@ -123,12 +122,10 @@ router.post("/messages/broadcast", async (req, res) => {
     req.body.purpose === "marketing" &&
     req.body.marketingOptInConfirmed !== true
   ) {
-    return res
-      .status(400)
-      .json({
-        error:
-          "Marketing broadcasts require confirmed customer opt-in. Set marketingOptInConfirmed=true only after verifying consent for every recipient.",
-      });
+    return res.status(400).json({
+      error:
+        "Marketing broadcasts require confirmed customer opt-in. Set marketingOptInConfirmed=true only after verifying consent for every recipient.",
+    });
   }
   if (!["utility", "marketing"].includes(req.body.purpose)) {
     return res
@@ -151,8 +148,15 @@ router.post("/messages/broadcast", async (req, res) => {
   // Customers who replied STOP must not receive marketing messages.
   const sendList = [];
   for (const to of recipients) {
-    const c = req.body.purpose === "marketing" ? await storage.getContact(to) : null;
-    if (c && c.optedOut) results.push({ to, ok: false, skipped: true, error: "Customer replied STOP" });
+    const c =
+      req.body.purpose === "marketing" ? await storage.getContact(to) : null;
+    if (c && c.optedOut)
+      results.push({
+        to,
+        ok: false,
+        skipped: true,
+        error: "Customer replied STOP",
+      });
     else sendList.push(to);
   }
   // Sequential sends with a small pause reduce burst traffic and simplify result reporting.
@@ -176,15 +180,13 @@ router.post("/messages/broadcast", async (req, res) => {
     await new Promise((resolve) => setTimeout(resolve, 300));
   }
   const sent = results.filter((x) => x.ok).length;
-  res
-    .status(200)
-    .json({
-      total: results.length,
-      sent,
-      skipped: results.filter((x) => x.skipped).length,
-      failed: results.filter((x) => !x.ok && !x.skipped).length,
-      results,
-    });
+  res.status(200).json({
+    total: results.length,
+    sent,
+    skipped: results.filter((x) => x.skipped).length,
+    failed: results.filter((x) => !x.ok && !x.skipped).length,
+    results,
+  });
 });
 
 // ---------------- Dashboard API ----------------
@@ -266,11 +268,9 @@ router.post("/messages/customer", async (req, res) => {
   try {
     const st = await contactState(to);
     if (st.optedOut)
-      return res
-        .status(403)
-        .json({
-          error: "This customer replied STOP and must not be messaged.",
-        });
+      return res.status(403).json({
+        error: "This customer replied STOP and must not be messaged.",
+      });
     if (st.windowOpen) {
       const r = await whatsapp.sendReply(to, text, { sender: "admin" });
       return res.json({
@@ -300,7 +300,7 @@ router.post("/messages/customer", async (req, res) => {
 });
 
 // ---------------- Human handoff ----------------
-router.get('/handoffs', async (_req, res, next) => {
+router.get("/handoffs", async (_req, res, next) => {
   try {
     const open = await storage.listOpenHandoffs(Date.now() - HANDOFF_MAX_MS);
     const orders = await storage.listOrders(300);
@@ -310,22 +310,28 @@ router.get('/handoffs', async (_req, res, next) => {
       const order = orders.find((o) => o.phone === h.phone);
       handoffs.push({
         ...h,
-        name: order ? order.name : '',
-        messages: history.filter((m) => m.role === 'user').slice(-4).map((m) => m.text),
+        name: order ? order.name : "",
+        messages: history
+          .filter((m) => m.role === "user")
+          .slice(-4)
+          .map((m) => m.text),
       });
     }
     res.json({ handoffs });
-  } catch (e) { next(e); }
+  } catch (e) {
+    next(e);
+  }
 });
-router.post('/handoffs/:phone/resolve', async (req, res, next) => {
+router.post("/handoffs/:phone/resolve", async (req, res, next) => {
   try {
     const to = phone(req.params.phone);
-    if (!to) return res.status(400).json({ error: 'Invalid phone number.' });
+    if (!to) return res.status(400).json({ error: "Invalid phone number." });
     await storage.resolveHandoff(to);
     res.json({ ok: true });
-  } catch (e) { next(e); }
+  } catch (e) {
+    next(e);
+  }
 });
-
 
 // Full conversation with one customer, oldest first. ?limit=50 (max 200) &before=<message id> to page back.
 router.get("/conversations/:phone/messages", async (req, res, next) => {
@@ -337,7 +343,9 @@ router.get("/conversations/:phone/messages", async (req, res, next) => {
       beforeId: req.query.before,
     });
     res.json({ phone: to, messages });
-  } catch (e) { next(e); }
+  } catch (e) {
+    next(e);
+  }
 });
 
 // ---------------- Inbox (human assistance conversations) ----------------
@@ -356,7 +364,12 @@ router.get("/inbox", async (_req, res, next) => {
         reason: h.reason,
         requestedAt: h.requestedAt,
         // Pending = waiting for the first reply, Active = you replied, Resolved = closed.
-        status: h.status !== "open" ? "resolved" : meta.adminReplied ? "active" : "pending",
+        status:
+          h.status !== "open"
+            ? "resolved"
+            : meta.adminReplied
+              ? "active"
+              : "pending",
         lastMessage: meta.last,
         unread: meta.unread,
       });
@@ -365,17 +378,23 @@ router.get("/inbox", async (_req, res, next) => {
     conversations.sort(
       (a, b) =>
         rank[a.status] - rank[b.status] ||
-        ((b.lastMessage && b.lastMessage.createdAt) || b.requestedAt) - ((a.lastMessage && a.lastMessage.createdAt) || a.requestedAt),
+        ((b.lastMessage && b.lastMessage.createdAt) || b.requestedAt) -
+          ((a.lastMessage && a.lastMessage.createdAt) || a.requestedAt),
     );
     const counts = { pending: 0, active: 0, resolved: 0 };
     for (const c of conversations) counts[c.status]++;
     const want = String(_req.query.status || "");
     res.json({
-      conversations: counts[want] === undefined ? conversations : conversations.filter((c) => c.status === want),
+      conversations:
+        counts[want] === undefined
+          ? conversations
+          : conversations.filter((c) => c.status === want),
       counts,
       unreadTotal: conversations.reduce((n, c) => n + c.unread, 0),
     });
-  } catch (e) { next(e); }
+  } catch (e) {
+    next(e);
+  }
 });
 router.post("/conversations/:phone/read", async (req, res, next) => {
   try {
@@ -383,7 +402,9 @@ router.post("/conversations/:phone/read", async (req, res, next) => {
     if (!to) return res.status(400).json({ error: "Invalid phone number." });
     await storage.markConversationRead(to);
     res.json({ ok: true });
-  } catch (e) { next(e); }
+  } catch (e) {
+    next(e);
+  }
 });
 router.post("/handoffs/:phone/reopen", async (req, res, next) => {
   try {
@@ -391,7 +412,9 @@ router.post("/handoffs/:phone/reopen", async (req, res, next) => {
     if (!to) return res.status(400).json({ error: "Invalid phone number." });
     await storage.openHandoff(to, "Reopened from the dashboard");
     res.json({ ok: true });
-  } catch (e) { next(e); }
+  } catch (e) {
+    next(e);
+  }
 });
 
 // ---------------- Notifications (new orders) ----------------
@@ -401,16 +424,49 @@ router.get("/notifications", async (req, res, next) => {
       notifications: await storage.listNotifications(req.query.limit),
       unread: await storage.countUnreadNotifications(),
     });
-  } catch (e) { next(e); }
+  } catch (e) {
+    next(e);
+  }
 });
 router.post("/notifications/read", async (req, res, next) => {
   try {
     const b = req.body || {};
     if (b.all === true) await storage.markNotificationsRead("all");
-    else if (Array.isArray(b.ids) && b.ids.length <= 100 && b.ids.every((i) => Number.isInteger(i))) await storage.markNotificationsRead(b.ids);
-    else return res.status(400).json({ error: "Send { all: true } or { ids: [numbers] }." });
+    else if (
+      Array.isArray(b.ids) &&
+      b.ids.length <= 100 &&
+      b.ids.every((i) => Number.isInteger(i))
+    )
+      await storage.markNotificationsRead(b.ids);
+    else
+      return res
+        .status(400)
+        .json({ error: "Send { all: true } or { ids: [numbers] }." });
     res.json({ ok: true, unread: await storage.countUnreadNotifications() });
-  } catch (e) { next(e); }
+  } catch (e) {
+    next(e);
+  }
+});
+
+// ---------------- Live updates: one tiny request tells the page what changed ----------------
+router.get("/events", async (req, res, next) => {
+  try {
+    const parts = await storage.eventsParts();
+    const token = [
+      parts.messages,
+      parts.notifications,
+      parts.orders,
+      parts.handoffs,
+    ].join("|");
+    res.set("Cache-Control", "no-store");
+    res.json({
+      token,
+      changed: String(req.query.since || "") !== token,
+      parts,
+    });
+  } catch (e) {
+    next(e);
+  }
 });
 
 module.exports = router;

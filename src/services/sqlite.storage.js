@@ -474,6 +474,42 @@ function markConversationRead(phone) {
     .run(p, m);
 }
 
+// ---- cheap "did anything change?" fingerprint for dashboard polling ----
+function eventsParts() {
+  const one = (sql) => d().prepare(sql).get();
+  const m = one(
+    "SELECT COALESCE(MAX(id), 0) AS a, COUNT(*) AS c FROM messages",
+  );
+  const st = d()
+    .prepare(
+      "SELECT status, COUNT(*) AS c FROM messages WHERE direction = 'out' AND sender = 'admin' GROUP BY status",
+    )
+    .all();
+  const n = one(
+    "SELECT COALESCE(MAX(id), 0) AS a, COUNT(*) AS u FROM notifications WHERE read_at IS NULL",
+  );
+  const o = d()
+    .prepare(
+      "SELECT order_status, payment_status, delivery_status, COUNT(*) AS c, MAX(n) AS m FROM orders GROUP BY 1, 2, 3",
+    )
+    .all();
+  const h = one(
+    "SELECT COALESCE(MAX(requested_at), 0) AS a, COUNT(*) AS c, SUM(CASE WHEN status = 'open' THEN 1 ELSE 0 END) AS o FROM handoffs",
+  );
+  return {
+    messages: [m.a, m.c, st.map((x) => x.status + x.c).join(",")].join("."),
+    notifications: [n.a, n.u].join("."),
+    orders: o
+      .map((x) =>
+        [x.order_status, x.payment_status, x.delivery_status, x.c, x.m].join(
+          ":",
+        ),
+      )
+      .join(","),
+    handoffs: [h.a, h.c, h.o || 0].join("."),
+  };
+}
+
 function healthCheck() {
   try {
     const row = d().prepare("SELECT 1 AS ok").get();
@@ -506,6 +542,7 @@ module.exports = {
   addMessage,
   updateMessageStatus,
   listMessages,
+  eventsParts,
   addNotification,
   listNotifications,
   countUnreadNotifications,
