@@ -47,6 +47,27 @@ input,textarea{width:100%;font:inherit;color:var(--ink);background:var(--bg);bor
 .modal .box{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:18px;width:100%;max-width:460px}
 .modal textarea{min-height:110px;resize:vertical}
 .hint{font-size:13px;margin:8px 0;padding:8px 10px;border-radius:8px;border:1px solid var(--line)}
+.support{display:grid;grid-template-columns:minmax(240px,320px) 1fr;gap:12px;margin-bottom:16px;height:480px}
+.pane{background:var(--card);border:1px solid var(--line);border-radius:12px;display:flex;flex-direction:column;min-height:0;overflow:hidden}
+.pane h3{margin:0;padding:12px 14px;border-bottom:1px solid var(--line);font-size:15px}
+.scroll{overflow-y:auto;flex:1;min-height:0}
+.conv{padding:10px 14px;border-bottom:1px solid var(--line);cursor:pointer}
+.conv:hover,.conv.sel{background:var(--bg)}
+.conv .top{display:flex;justify-content:space-between;gap:8px;align-items:center}
+.conv .nm{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.conv .last{color:var(--mute);font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-top:2px}
+.dot{background:var(--brand);color:var(--brand-ink);border-radius:99px;font-size:11px;font-weight:700;padding:1px 7px}
+.chathead{padding:10px 14px;border-bottom:1px solid var(--line);display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between}
+.thread{flex:1;min-height:0;overflow-y:auto;padding:12px 14px;display:flex;flex-direction:column;gap:8px;background:var(--bg)}
+.msg{max-width:78%;padding:8px 11px;border-radius:12px;border:1px solid var(--line);background:var(--card);white-space:pre-wrap;word-break:break-word}
+.msg.admin{align-self:flex-end;background:var(--brand);color:var(--brand-ink);border-color:var(--brand)}
+.msg.bot{align-self:flex-start;border-style:dashed;color:var(--mute)}
+.msg small{display:block;margin-top:3px;font-size:11px;opacity:.75}
+.msg.failed{border-color:var(--bad)}
+.composer{padding:10px 14px;border-top:1px solid var(--line)}
+.composer textarea{min-height:56px;resize:none}
+.composer .actions{margin-top:6px;justify-content:space-between;align-items:center}
+@media (max-width:700px){.support{grid-template-columns:1fr;height:auto}.pane{max-height:420px}}
 .hidden{display:none}
 </style>
 </head>
@@ -66,7 +87,27 @@ input,textarea{width:100%;font:inherit;color:var(--ink);background:var(--bg);bor
 </div>
 
 <main id="appView" class="hidden">
-  <div id="handoffs"></div>
+  <section class="support">
+    <div class="pane">
+      <h3>Support inbox <span id="inboxBadge" class="dot hidden"></span></h3>
+      <div class="scroll" id="inboxList"></div>
+    </div>
+    <div class="pane" id="chatPane">
+      <div class="empty" id="chatEmpty">Select a customer to open the chat.</div>
+      <div class="hidden" id="chatBox" style="display:none;flex-direction:column;flex:1;min-height:0">
+        <div class="chathead">
+          <div><b id="chName"></b> <span class="mute" id="chPhone"></span> <span id="chStatus"></span></div>
+          <button id="chToggle"></button>
+        </div>
+        <div class="thread" id="thread"></div>
+        <div class="composer">
+          <div class="mute" id="chMode"></div>
+          <textarea id="chText" maxlength="900" placeholder="Type a reply"></textarea>
+          <div class="actions"><span class="err" id="chErr"></span><button class="primary" id="chSend">Send</button></div>
+        </div>
+      </div>
+    </div>
+  </section>
   <div class="stats" id="stats"></div>
   <div class="bar" id="tabs"></div>
   <div class="bar"><input id="search" placeholder="Search by order ID, name or phone"></div>
@@ -90,7 +131,7 @@ input,textarea{width:100%;font:inherit;color:var(--ink);background:var(--bg);bor
 <script>
 (function(){
   var KEY_NAME = 'adminKey';
-  var orders = [], handoffs = [], filter = 'all', business = 'Sweet Crumbs', timer = null, target = null;
+  var orders = [], inbox = [], current = null, filter = 'all', business = 'Sweet Crumbs', timer = null, target = null;
   var $ = function(id){ return document.getElementById(id); };
 
   function getKey(){ try { return sessionStorage.getItem(KEY_NAME) || ''; } catch(e){ return window.__k || ''; } }
@@ -210,38 +251,120 @@ input,textarea{width:100%;font:inherit;color:var(--ink);background:var(--bg);bor
       c.appendChild(a); box.appendChild(c);
     });
   }
-  function renderHandoffs(){
-    var box = $('handoffs'); box.textContent = '';
-    handoffs.forEach(function(h){
-      var c = el('div','handoff');
-      var top = el('div','row');
-      top.appendChild(el('span','oid','Needs your reply: ' + (h.name || ('+' + h.phone))));
-      top.appendChild(el('span','mute', new Date(h.requestedAt).toLocaleString()));
-      c.appendChild(top);
-      c.appendChild(el('div','mute','+' + h.phone + (h.reason ? '  \u00b7  ' + h.reason : '')));
-      (h.messages || []).forEach(function(m){ c.appendChild(el('blockquote','',m)); });
-      var a = el('div','actions');
-      var r = el('button','primary','Reply');
-      r.onclick = function(){ openModal({ name: h.name || 'Customer', phone: h.phone, order_id: h.reason || 'Handoff' }); };
-      a.appendChild(r);
-      var d = el('button','','Resolve (turn bot back on)');
-      d.onclick = function(){
-        d.disabled = true;
-        api('/handoffs/' + encodeURIComponent(h.phone) + '/resolve', { method:'POST', body:'{}' })
-          .then(load).catch(function(e){ alert(e.message); d.disabled = false; });
-      };
-      a.appendChild(d);
-      c.appendChild(a); box.appendChild(c);
-    });
-  }
-  function render(){ renderHandoffs(); renderStats(); renderTabs(); renderList(); }
+  function render(){ renderStats(); renderTabs(); renderList(); }
 
   function load(){
-    return Promise.all([api('/orders'), api('/handoffs')]).then(function(r){
-      orders = r[0].orders || []; business = r[0].businessName || business; handoffs = r[1].handoffs || [];
-      $('title').textContent = business + ' \\u00b7 Orders' + (handoffs.length ? ' (' + handoffs.length + ' need reply)' : '');
+    return Promise.all([api('/orders'), loadInbox()]).then(function(r){
+      orders = r[0].orders || []; business = r[0].businessName || business;
       render();
     }).catch(function(e){ if (e.message !== 'Wrong admin key') { $('list').textContent = ''; $('list').appendChild(el('div','empty',e.message)); } });
+  }
+
+
+  // ----- support inbox + chat -----
+  function ago(t){
+    var m = Math.round((Date.now() - t) / 60000);
+    if (m < 1) return 'now'; if (m < 60) return m + ' min'; if (m < 1440) return Math.round(m / 60) + ' h';
+    return new Date(t).toLocaleDateString();
+  }
+  function stKind(st){ return st === 'pending' ? 'warn' : st === 'active' ? 'info' : 'mute'; }
+  function stName(st){ return st === 'pending' ? 'Pending' : st === 'active' ? 'Active' : 'Resolved'; }
+  function loadInbox(){
+    return api('/inbox').then(function(r){
+      inbox = r.conversations || [];
+      var pend = inbox.filter(function(c){ return c.status === 'pending'; }).length;
+      $('title').textContent = business + ' \\u00b7 Orders' + (pend ? ' (' + pend + ' need reply)' : '');
+      renderInbox();
+      if (current) refreshChatHead();
+      return r;
+    });
+  }
+  function renderInbox(){
+    var box = $('inboxList'); box.textContent = '';
+    var unread = inbox.reduce(function(n, c){ return n + c.unread; }, 0);
+    $('inboxBadge').textContent = unread; $('inboxBadge').classList.toggle('hidden', !unread);
+    if (!inbox.length) { box.appendChild(el('div','empty','No one needs help right now.')); return; }
+    inbox.forEach(function(c){
+      var d = el('div', 'conv' + (c.phone === current ? ' sel' : ''));
+      var top = el('div','top');
+      top.appendChild(el('span','nm', c.name || ('+' + c.phone)));
+      top.appendChild(badge(stName(c.status), stKind(c.status)));
+      d.appendChild(top);
+      var row = el('div','top');
+      row.appendChild(el('span','mute', '+' + c.phone));
+      row.appendChild(el('span','mute', ago(c.lastMessage ? c.lastMessage.createdAt : c.requestedAt)));
+      d.appendChild(row);
+      var l = el('div','last');
+      l.textContent = c.lastMessage ? ((c.lastMessage.direction === 'in' ? '' : 'You: ') + c.lastMessage.text) : (c.reason || '');
+      d.appendChild(l);
+      if (c.unread) d.appendChild(el('span','dot', c.unread + ' new'));
+      d.onclick = function(){ openChat(c.phone); };
+      box.appendChild(d);
+    });
+  }
+  function conv(){ return inbox.filter(function(c){ return c.phone === current; })[0]; }
+  function refreshChatHead(){
+    var c = conv(); if (!c) return;
+    $('chName').textContent = c.name || 'Customer';
+    $('chPhone').textContent = '+' + c.phone;
+    var st = $('chStatus'); st.textContent = ''; st.appendChild(badge(stName(c.status), stKind(c.status)));
+    $('chToggle').textContent = c.status === 'resolved' ? 'Reopen (bot stays off)' : 'Resolve (turn bot back on)';
+  }
+  function openChat(phone){
+    current = phone;
+    $('chatEmpty').style.display = 'none';
+    $('chatBox').style.display = 'flex';
+    $('chErr').textContent = ''; $('chText').value = '';
+    $('chMode').textContent = 'Checking WhatsApp window...';
+    refreshChatHead(); renderInbox();
+    api('/contact/' + encodeURIComponent(phone)).then(function(s){
+      if (current !== phone) return;
+      $('chSend').disabled = !!s.optedOut;
+      $('chMode').textContent = s.optedOut ? 'This customer replied STOP. You cannot message them.'
+        : s.windowOpen ? 'Free reply: sent as a normal WhatsApp message.'
+        : 'Window closed: your text goes in the paid "business_first_contact" template.';
+    }).catch(function(e){ $('chMode').textContent = e.message; });
+    loadThread(true);
+  }
+  function loadThread(markRead){
+    var phone = current; if (!phone) return Promise.resolve();
+    return api('/conversations/' + encodeURIComponent(phone) + '/messages?limit=100').then(function(r){
+      if (phone !== current) return;
+      var th = $('thread');
+      var atBottom = th.scrollHeight - th.scrollTop - th.clientHeight < 60;
+      th.textContent = '';
+      (r.messages || []).forEach(function(m){
+        var who = m.direction === 'in' ? 'cust' : (m.sender === 'admin' ? 'admin' : 'bot');
+        var b = el('div', 'msg ' + who + (m.status === 'failed' ? ' failed' : ''));
+        b.appendChild(document.createTextNode(m.text || ''));
+        var meta = new Date(m.createdAt).toLocaleString([], { hour:'2-digit', minute:'2-digit', day:'numeric', month:'short' });
+        if (who === 'admin') meta = 'You \\u00b7 ' + meta + ' \\u00b7 ' + (m.status || 'sent');
+        else if (who === 'bot') meta = 'Bot \\u00b7 ' + meta;
+        b.appendChild(el('small','', meta));
+        th.appendChild(b);
+      });
+      if (markRead || atBottom) th.scrollTop = th.scrollHeight;
+      var c = conv();
+      if (c && c.unread) return api('/conversations/' + encodeURIComponent(phone) + '/read', { method:'POST', body:'{}' }).then(loadInbox);
+    }).catch(function(e){ $('chErr').textContent = e.message; });
+  }
+  function sendChat(){
+    var text = $('chText').value.trim();
+    if (!text || !current) return;
+    var phone = current, btn = $('chSend');
+    btn.disabled = true; btn.textContent = 'Sending...'; $('chErr').textContent = '';
+    api('/messages/customer', { method:'POST', body: JSON.stringify({ to: phone, text: text }) })
+      .then(function(){ $('chText').value = ''; return loadThread(true).then(loadInbox); })
+      .catch(function(e){ $('chErr').textContent = 'Not sent: ' + e.message; loadThread(false); })
+      .then(function(){ btn.disabled = false; btn.textContent = 'Send'; });
+  }
+  function toggleChat(){
+    var c = conv(); if (!c) return;
+    var b = $('chToggle'); b.disabled = true;
+    var path = c.status === 'resolved' ? '/handoffs/' + encodeURIComponent(c.phone) + '/reopen' : '/handoffs/' + encodeURIComponent(c.phone) + '/resolve';
+    api(path, { method:'POST', body:'{}' }).then(loadInbox)
+      .catch(function(e){ $('chErr').textContent = e.message; })
+      .then(function(){ b.disabled = false; });
   }
 
   function show(loggedIn){
@@ -283,6 +406,11 @@ input,textarea{width:100%;font:inherit;color:var(--ink);background:var(--bg);bor
       .catch(function(e){ $('mErr').textContent = e.message; $('mSend').disabled = false; });
   }
 
+  setInterval(function(){
+    if (document.hidden || !getKey() || $('appView').classList.contains('hidden')) return;
+    loadInbox().then(function(){ return loadThread(false); }).catch(function(){});
+  }, 10000);
+
   $('loginBtn').onclick = login;
   $('key').onkeydown = function(e){ if (e.key === 'Enter') login(); };
   $('refresh').onclick = load;
@@ -290,6 +418,9 @@ input,textarea{width:100%;font:inherit;color:var(--ink);background:var(--bg);bor
   $('search').oninput = renderList;
   $('mCancel').onclick = function(){ $('modal').classList.add('hidden'); };
   $('mSend').onclick = send;
+  $('chSend').onclick = sendChat;
+  $('chToggle').onclick = toggleChat;
+  $('chText').onkeydown = function(e){ if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) sendChat(); };
 
   if (getKey()) {
     api('/orders').then(function(){
