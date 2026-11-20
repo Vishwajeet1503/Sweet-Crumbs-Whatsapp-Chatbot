@@ -28,6 +28,7 @@ async function createPaymentLink(order, fetchImpl = fetch) {
         // Unique each time so a reused order number (e.g. after a local DB reset) is never rejected.
         reference_id: `${order.order_id}-${Date.now().toString(36)}`,
         description: `Sweet Crumbs order ${order.order_id}`,
+        notes: { order_id: order.order_id },
         customer: { name: order.name, contact: order.mobile },
       }),
     });

@@ -3,6 +3,7 @@ const { config, missing } = require("./config/env");
 const storage = require("./services/storage.service");
 const webhookRoutes = require("./routes/webhook.routes");
 const adminRoutes = require("./routes/admin.routes");
+const razorpayRoutes = require("./routes/razorpay.routes");
 const logger = require("./utils/logger");
 
 function createApp() {
@@ -29,6 +30,7 @@ function createApp() {
   });
   app.use("/webhook", webhookRoutes);
   app.use("/admin", adminRoutes);
+  app.use("/razorpay", razorpayRoutes);
   app.use((err, _req, res, _next) => {
     logger.error("http error", { path: _req.path, error: err.message });
     console.error(

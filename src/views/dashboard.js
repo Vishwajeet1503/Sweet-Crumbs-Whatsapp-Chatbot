@@ -116,7 +116,7 @@ input,textarea{width:100%;font:inherit;color:var(--ink);background:var(--bg);bor
     <div class="phead"><b>Messages</b><button id="pClose">Close</button></div>
     <div class="ptabs">
       <button id="tabChats" class="on">Chats <span id="chatDot" class="dot hidden"></span></button>
-      <button id="tabOrders">New orders <span id="ordDot" class="dot hidden"></span></button>
+      <button id="tabOrders">Alerts <span id="ordDot" class="dot hidden"></span></button>
     </div>
     <div class="chips" id="chips"></div>
     <div class="scroll" id="inboxList"></div>
@@ -433,14 +433,14 @@ input,textarea{width:100%;font:inherit;color:var(--ink);background:var(--bg);bor
   }
   function renderNotifs(){
     var box = $('notifList'); box.textContent = '';
-    if (!notifs.length) { box.appendChild(el('div','empty','No new orders yet.')); return; }
+    if (!notifs.length) { box.appendChild(el('div','empty','No alerts yet.')); return; }
     notifs.forEach(function(n){
       var d = el('div', 'nt' + (n.read ? '' : ' unread'));
       d.appendChild(el('div','', n.title));
       d.appendChild(el('div','mute', n.body));
       d.appendChild(el('div','mute', new Date(n.createdAt).toLocaleString()));
       d.onclick = function(){
-        $('search').value = n.refId; filter = 'all'; render(); closePanel();
+        var om = String(n.title || '').match(/O-\\d+/); $('search').value = om ? om[0] : n.refId; filter = 'all'; render(); closePanel();
         $('list').scrollIntoView({ behavior:'smooth' });
         if (!n.read) api('/notifications/read', { method:'POST', body: JSON.stringify({ ids: [n.id] }) }).then(loadNotifs).catch(function(){});
       };
