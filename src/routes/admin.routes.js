@@ -11,11 +11,35 @@ function safeEqual(a, b) {
   const bb = Buffer.from(String(b || ""));
   return aa.length === bb.length && crypto.timingSafeEqual(aa, bb);
 }
-function authenticate(req, res, next) {
-  const supplied = req.get("x-admin-api-key");
-  if (!config.adminApiKey || !safeEqual(supplied, config.adminApiKey))
-    return res.sendStatus(401);
-  next();
+// Address of the caller. On Vercel the platform sets these headers itself.
+function clientIp(req) {
+  return (
+    req.get("x-vercel-forwarded-for") ||
+    (req.get("x-forwarded-for") || "").split(",")[0].trim() ||
+    req.ip ||
+    "unknown"
+  );
+}
+async function authenticate(req, res, next) {
+  try {
+    const ip = clientIp(req);
+    if (await storage.authLocked(ip)) {
+      res.set("Retry-After", "900");
+      return res
+        .status(429)
+        .json({ error: "Too many wrong keys. Try again in 15 minutes." });
+    }
+    if (
+      !config.adminApiKey ||
+      !safeEqual(req.get("x-admin-api-key"), config.adminApiKey)
+    ) {
+      await storage.authFailed(ip);
+      return res.sendStatus(401);
+    }
+    next();
+  } catch (e) {
+    next(e);
+  }
 }
 // The dashboard page itself holds no data; it asks for the admin key and then calls the API below.
 router.get("/dashboard", (_req, res) => {
@@ -121,8 +145,22 @@ router.post("/messages/broadcast", async (req, res) => {
   if (!recipients.length)
     return res.status(400).json({ error: "No valid recipient phone numbers." });
   const results = [];
-  // Sequential sends with a small pause reduce burst traffic and simplify result reporting.
+  // Customers who replied STOP must not receive marketing messages.
+  const sendList = [];
   for (const to of recipients) {
+    const c =
+      req.body.purpose === "marketing" ? await storage.getContact(to) : null;
+    if (c && c.optedOut)
+      results.push({
+        to,
+        ok: false,
+        skipped: true,
+        error: "Customer replied STOP",
+      });
+    else sendList.push(to);
+  }
+  // Sequential sends with a small pause reduce burst traffic and simplify result reporting.
+  for (const to of sendList) {
     try {
       const result = await whatsapp.sendTemplate(
         to,
@@ -145,7 +183,8 @@ router.post("/messages/broadcast", async (req, res) => {
   res.status(200).json({
     total: results.length,
     sent,
-    failed: results.length - sent,
+    skipped: results.filter((x) => x.skipped).length,
+    failed: results.filter((x) => !x.ok && !x.skipped).length,
     results,
   });
 });

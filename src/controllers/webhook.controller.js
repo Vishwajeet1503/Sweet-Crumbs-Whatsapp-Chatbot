@@ -28,7 +28,8 @@ function inboundText(msg) {
     const i = msg.interactive || {};
     return (i.button_reply || i.list_reply || {}).title || "";
   }
-  if (msg.type === "button") return msg.button?.text || msg.button?.payload || "";
+  if (msg.type === "button")
+    return msg.button?.text || msg.button?.payload || "";
   return `[${msg.type || "message"}]${msg[msg.type]?.caption ? " " + msg[msg.type].caption : ""}`;
 }
 
@@ -44,6 +45,15 @@ async function logInbound(msg) {
     });
   } catch (error) {
     logger.warn("MESSAGE LOG FAILED", { id: msg.id, error: error.message });
+  }
+}
+
+// Marks a message as fully handled so a Meta retry is ignored. Never throws.
+async function finish(id) {
+  try {
+    await storage.markDone(id);
+  } catch (error) {
+    logger.warn("MARK DONE FAILED", { id, error: error.message });
   }
 }
 
@@ -70,6 +80,7 @@ async function processMessage(msg) {
         id: msg.id,
         ageSeconds: Math.round(ageSeconds),
       });
+      await finish(msg.id);
       return;
     }
 
@@ -115,6 +126,7 @@ async function processMessage(msg) {
       await handleMedia(msg);
     }
 
+    await finish(msg.id);
     logger.info("CHATBOT REPLY PROCESSED", {
       id: msg.id,
       from: msg.from,
@@ -137,6 +149,8 @@ async function processMessage(msg) {
         error: sendError.message,
       });
     }
+    // The customer has been told to try again, so a Meta retry must not process it a second time.
+    await finish(msg.id);
   }
 }
 

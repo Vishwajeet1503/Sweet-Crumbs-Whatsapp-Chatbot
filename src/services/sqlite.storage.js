@@ -34,21 +34,77 @@ function init(dbPath = config.dbPath) {
       total INTEGER, payment_status TEXT, payment_link TEXT, order_status TEXT, delivery_status TEXT,
       required_at TEXT, receive TEXT, address TEXT, message TEXT, created_at TEXT
     );
+    CREATE TABLE IF NOT EXISTS auth_failures (ip TEXT PRIMARY KEY, fails INTEGER, window_start INTEGER);
+    CREATE INDEX IF NOT EXISTS orders_phone_idx ON orders(phone);
+    CREATE INDEX IF NOT EXISTS history_phone_idx ON history(phone, id);
+    CREATE INDEX IF NOT EXISTS handoffs_open_idx ON handoffs(status, requested_at);
   `);
+  // Older databases: add the "done" flag. Existing rows count as done (default 1).
+  if (
+    !db
+      .prepare("PRAGMA table_info(seen_messages)")
+      .all()
+      .some((c) => c.name === "done")
+  ) {
+    db.exec("ALTER TABLE seen_messages ADD COLUMN done INTEGER DEFAULT 1");
+  }
   return db;
 }
 const d = () => init();
 
-// Returns true if this message id is NEW (and records it). False = duplicate.
+// A message is "claimed" when processing starts and marked done when it finishes.
+// Returns true if this attempt should process the message: it is new, or an earlier attempt
+// never finished (crash/timeout) and is older than RECLAIM_MS, so a Meta retry can succeed.
+const RECLAIM_MS = Number(process.env.SEEN_RECLAIM_MS) || 60000;
 function markSeen(id) {
   if (!id) return true;
+  const now = Date.now();
   const r = d()
-    .prepare("INSERT OR IGNORE INTO seen_messages (id, at) VALUES (?, ?)")
-    .run(id, Date.now());
+    .prepare(
+      "INSERT OR IGNORE INTO seen_messages (id, at, done) VALUES (?, ?, 0)",
+    )
+    .run(id, now);
   d()
     .prepare("DELETE FROM seen_messages WHERE at < ?")
-    .run(Date.now() - 7 * 24 * 3600 * 1000);
-  return r.changes === 1;
+    .run(now - 7 * 24 * 3600 * 1000);
+  if (r.changes === 1) return true;
+  return (
+    d()
+      .prepare(
+        "UPDATE seen_messages SET at = ? WHERE id = ? AND done = 0 AND at < ?",
+      )
+      .run(now, id, now - RECLAIM_MS).changes === 1
+  );
+}
+function markDone(id) {
+  if (id) d().prepare("UPDATE seen_messages SET done = 1 WHERE id = ?").run(id);
+}
+
+// ---- admin login protection: 10 wrong keys in 15 minutes locks that address for the rest of the window ----
+const AUTH_WINDOW_MS = 15 * 60 * 1000;
+const AUTH_MAX_FAILS = 10;
+function authLocked(ip) {
+  const r = d()
+    .prepare("SELECT fails, window_start FROM auth_failures WHERE ip = ?")
+    .get(ip);
+  return (
+    !!r &&
+    Number(r.window_start) > Date.now() - AUTH_WINDOW_MS &&
+    Number(r.fails) >= AUTH_MAX_FAILS
+  );
+}
+function authFailed(ip) {
+  const now = Date.now();
+  const cut = now - AUTH_WINDOW_MS;
+  d()
+    .prepare(
+      `INSERT INTO auth_failures (ip, fails, window_start) VALUES (?, 1, ?)
+     ON CONFLICT(ip) DO UPDATE SET
+       fails = CASE WHEN window_start > ? THEN fails + 1 ELSE 1 END,
+       window_start = CASE WHEN window_start > ? THEN window_start ELSE ? END`,
+    )
+    .run(ip, now, cut, cut, now);
+  d().prepare("DELETE FROM auth_failures WHERE window_start < ?").run(cut);
 }
 
 function getSession(phone) {
@@ -212,25 +268,45 @@ function setOrderField(orderId, field, value) {
 
 // ---- human handoff ----
 function openHandoff(phone, reason) {
-  d().prepare(`INSERT INTO handoffs (phone, status, requested_at, reason) VALUES (?, 'open', ?, ?)
-    ON CONFLICT(phone) DO UPDATE SET status = 'open', requested_at = excluded.requested_at, reason = excluded.reason`)
-    .run(phone, Date.now(), String(reason || '').slice(0, 200));
+  d()
+    .prepare(
+      `INSERT INTO handoffs (phone, status, requested_at, reason) VALUES (?, 'open', ?, ?)
+    ON CONFLICT(phone) DO UPDATE SET status = 'open', requested_at = excluded.requested_at, reason = excluded.reason`,
+    )
+    .run(phone, Date.now(), String(reason || "").slice(0, 200));
 }
 function getHandoff(phone) {
-  const r = d().prepare('SELECT * FROM handoffs WHERE phone = ?').get(phone);
-  return r ? { phone: r.phone, status: r.status, requestedAt: Number(r.requested_at) || 0, reason: r.reason || '' } : null;
+  const r = d().prepare("SELECT * FROM handoffs WHERE phone = ?").get(phone);
+  return r
+    ? {
+        phone: r.phone,
+        status: r.status,
+        requestedAt: Number(r.requested_at) || 0,
+        reason: r.reason || "",
+      }
+    : null;
 }
 function resolveHandoff(phone) {
-  d().prepare("UPDATE handoffs SET status = 'resolved' WHERE phone = ?").run(phone);
+  d()
+    .prepare("UPDATE handoffs SET status = 'resolved' WHERE phone = ?")
+    .run(phone);
 }
 function listOpenHandoffs(sinceMs) {
-  return d().prepare("SELECT * FROM handoffs WHERE status = 'open' AND requested_at > ? ORDER BY requested_at DESC").all(sinceMs)
-    .map((r) => ({ phone: r.phone, requestedAt: Number(r.requested_at) || 0, reason: r.reason || '' }));
+  return d()
+    .prepare(
+      "SELECT * FROM handoffs WHERE status = 'open' AND requested_at > ? ORDER BY requested_at DESC",
+    )
+    .all(sinceMs)
+    .map((r) => ({
+      phone: r.phone,
+      requestedAt: Number(r.requested_at) || 0,
+      reason: r.reason || "",
+    }));
 }
 
-
 // ---- full conversation log (customer, bot and admin messages) ----
-const STATUS_RANK_SQL = "CASE %s WHEN 'read' THEN 3 WHEN 'delivered' THEN 2 WHEN 'sent' THEN 1 WHEN 'failed' THEN 4 ELSE 0 END";
+const STATUS_RANK_SQL =
+  "CASE %s WHEN 'read' THEN 3 WHEN 'delivered' THEN 2 WHEN 'sent' THEN 1 WHEN 'failed' THEN 4 ELSE 0 END";
 function addMessage(m) {
   const r = d()
     .prepare(
@@ -259,11 +335,24 @@ function updateMessageStatus(wamid, status) {
 function listMessages(phone, { limit = 50, beforeId = 0 } = {}) {
   const n = Math.min(Math.max(Number(limit) || 50, 1), 200);
   const rows = beforeId
-    ? d().prepare("SELECT * FROM messages WHERE phone = ? AND id < ? ORDER BY id DESC LIMIT ?").all(String(phone), Number(beforeId), n)
-    : d().prepare("SELECT * FROM messages WHERE phone = ? ORDER BY id DESC LIMIT ?").all(String(phone), n);
+    ? d()
+        .prepare(
+          "SELECT * FROM messages WHERE phone = ? AND id < ? ORDER BY id DESC LIMIT ?",
+        )
+        .all(String(phone), Number(beforeId), n)
+    : d()
+        .prepare(
+          "SELECT * FROM messages WHERE phone = ? ORDER BY id DESC LIMIT ?",
+        )
+        .all(String(phone), n);
   return rows.reverse().map((r) => ({
-    id: Number(r.id), direction: r.direction, sender: r.sender, text: r.text,
-    status: r.status, wamid: r.wamid, createdAt: Number(r.created_at),
+    id: Number(r.id),
+    direction: r.direction,
+    sender: r.sender,
+    text: r.text,
+    status: r.status,
+    wamid: r.wamid,
+    createdAt: Number(r.created_at),
   }));
 }
 
@@ -288,6 +377,9 @@ module.exports = {
   close,
   healthCheck,
   markSeen,
+  markDone,
+  authLocked,
+  authFailed,
   getSession,
   saveSession,
   addHistory,

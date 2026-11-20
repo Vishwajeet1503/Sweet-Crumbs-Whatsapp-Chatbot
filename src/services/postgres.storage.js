@@ -90,6 +90,19 @@ async function init() {
           message TEXT,
           created_at TEXT
         );
+
+        CREATE TABLE IF NOT EXISTS auth_failures (
+          ip TEXT PRIMARY KEY,
+          fails INTEGER,
+          window_start BIGINT
+        );
+
+        -- Older databases: add the "done" flag. Existing rows count as done (default TRUE).
+        ALTER TABLE seen_messages ADD COLUMN IF NOT EXISTS done BOOLEAN DEFAULT TRUE;
+
+        CREATE INDEX IF NOT EXISTS orders_phone_idx ON orders(phone);
+        CREATE INDEX IF NOT EXISTS history_phone_idx ON history(phone, id);
+        CREATE INDEX IF NOT EXISTS handoffs_open_idx ON handoffs(status, requested_at);
       `);
     })().catch((error) => {
       initPromise = null;
@@ -104,21 +117,58 @@ async function query(sql, values = []) {
   return pool.query(sql, values);
 }
 
+// A message is "claimed" when processing starts and marked done when it finishes.
+// Returns true if this attempt should process the message: it is new, or an earlier attempt
+// never finished (crash/timeout) and is older than RECLAIM_MS, so a Meta retry can succeed.
+const RECLAIM_MS = Number(process.env.SEEN_RECLAIM_MS) || 60000;
 async function markSeen(id) {
   if (!id) return true;
-
-  const result = await query(
-    `INSERT INTO seen_messages (id, at)
-     VALUES ($1, $2)
-     ON CONFLICT (id) DO NOTHING`,
-    [id, Date.now()],
+  const now = Date.now();
+  const ins = await query(
+    `INSERT INTO seen_messages (id, at, done) VALUES ($1, $2, FALSE) ON CONFLICT (id) DO NOTHING`,
+    [id, now],
   );
-
   await query("DELETE FROM seen_messages WHERE at < $1", [
-    Date.now() - 7 * 24 * 60 * 60 * 1000,
+    now - 7 * 24 * 60 * 60 * 1000,
   ]);
+  if (ins.rowCount === 1) return true;
+  const re = await query(
+    "UPDATE seen_messages SET at = $1 WHERE id = $2 AND done = FALSE AND at < $3",
+    [now, id, now - RECLAIM_MS],
+  );
+  return re.rowCount === 1;
+}
+async function markDone(id) {
+  if (id)
+    await query("UPDATE seen_messages SET done = TRUE WHERE id = $1", [id]);
+}
 
-  return result.rowCount === 1;
+// ---- admin login protection: 10 wrong keys in 15 minutes locks that address for the rest of the window ----
+const AUTH_WINDOW_MS = 15 * 60 * 1000;
+const AUTH_MAX_FAILS = 10;
+async function authLocked(ip) {
+  const r = (
+    await query("SELECT fails, window_start FROM auth_failures WHERE ip = $1", [
+      ip,
+    ])
+  ).rows[0];
+  return (
+    !!r &&
+    Number(r.window_start) > Date.now() - AUTH_WINDOW_MS &&
+    Number(r.fails) >= AUTH_MAX_FAILS
+  );
+}
+async function authFailed(ip) {
+  const now = Date.now();
+  const cut = now - AUTH_WINDOW_MS;
+  await query(
+    `INSERT INTO auth_failures (ip, fails, window_start) VALUES ($1, 1, $2)
+     ON CONFLICT (ip) DO UPDATE SET
+       fails = CASE WHEN auth_failures.window_start > $3 THEN auth_failures.fails + 1 ELSE 1 END,
+       window_start = CASE WHEN auth_failures.window_start > $3 THEN auth_failures.window_start ELSE $2 END`,
+    [ip, now, cut],
+  );
+  await query("DELETE FROM auth_failures WHERE window_start < $1", [cut]);
 }
 
 async function getSession(phone) {
@@ -354,17 +404,33 @@ async function openHandoff(phone, reason) {
   );
 }
 async function getHandoff(phone) {
-  const r = (await query("SELECT * FROM handoffs WHERE phone = $1", [phone])).rows[0];
-  return r ? { phone: r.phone, status: r.status, requestedAt: Number(r.requested_at) || 0, reason: r.reason || "" } : null;
+  const r = (await query("SELECT * FROM handoffs WHERE phone = $1", [phone]))
+    .rows[0];
+  return r
+    ? {
+        phone: r.phone,
+        status: r.status,
+        requestedAt: Number(r.requested_at) || 0,
+        reason: r.reason || "",
+      }
+    : null;
 }
 async function resolveHandoff(phone) {
-  await query("UPDATE handoffs SET status = 'resolved' WHERE phone = $1", [phone]);
+  await query("UPDATE handoffs SET status = 'resolved' WHERE phone = $1", [
+    phone,
+  ]);
 }
 async function listOpenHandoffs(sinceMs) {
-  const r = await query("SELECT * FROM handoffs WHERE status = 'open' AND requested_at > $1 ORDER BY requested_at DESC", [sinceMs]);
-  return r.rows.map((x) => ({ phone: x.phone, requestedAt: Number(x.requested_at) || 0, reason: x.reason || "" }));
+  const r = await query(
+    "SELECT * FROM handoffs WHERE status = 'open' AND requested_at > $1 ORDER BY requested_at DESC",
+    [sinceMs],
+  );
+  return r.rows.map((x) => ({
+    phone: x.phone,
+    requestedAt: Number(x.requested_at) || 0,
+    reason: x.reason || "",
+  }));
 }
-
 
 // ---- full conversation log (customer, bot and admin messages) ----
 const STATUS_RANK_SQL = (col) =>
@@ -395,11 +461,22 @@ async function updateMessageStatus(wamid, status) {
 async function listMessages(phone, { limit = 50, beforeId = 0 } = {}) {
   const n = Math.min(Math.max(Number(limit) || 50, 1), 200);
   const r = beforeId
-    ? await query("SELECT * FROM messages WHERE phone = $1 AND id < $2 ORDER BY id DESC LIMIT $3", [String(phone), Number(beforeId), n])
-    : await query("SELECT * FROM messages WHERE phone = $1 ORDER BY id DESC LIMIT $2", [String(phone), n]);
+    ? await query(
+        "SELECT * FROM messages WHERE phone = $1 AND id < $2 ORDER BY id DESC LIMIT $3",
+        [String(phone), Number(beforeId), n],
+      )
+    : await query(
+        "SELECT * FROM messages WHERE phone = $1 ORDER BY id DESC LIMIT $2",
+        [String(phone), n],
+      );
   return r.rows.reverse().map((x) => ({
-    id: Number(x.id), direction: x.direction, sender: x.sender, text: x.text,
-    status: x.status, wamid: x.wamid, createdAt: Number(x.created_at),
+    id: Number(x.id),
+    direction: x.direction,
+    sender: x.sender,
+    text: x.text,
+    status: x.status,
+    wamid: x.wamid,
+    createdAt: Number(x.created_at),
   }));
 }
 
@@ -423,6 +500,9 @@ module.exports = {
   close,
   healthCheck,
   markSeen,
+  markDone,
+  authLocked,
+  authFailed,
   getSession,
   saveSession,
   addHistory,
