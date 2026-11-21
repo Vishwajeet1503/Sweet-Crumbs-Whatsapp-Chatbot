@@ -118,7 +118,7 @@ input,textarea{width:100%;font:inherit;color:var(--ink);background:var(--bg);bor
 </button>
 <div id="panel" class="panel hidden">
   <div id="listView" class="pcol">
-    <div class="phead"><b>Messages</b><button id="pClose">Close</button></div>
+    <div class="phead"><b>Messages</b><span><button class="primary" id="pNew">New chat</button> <button id="pClose">Close</button></span></div>
     <div class="ptabs">
       <button id="tabChats" class="on">Chats <span id="chatDot" class="dot hidden"></span></button>
       <button id="tabOrders">Alerts <span id="ordDot" class="dot hidden"></span></button>
@@ -128,11 +128,35 @@ input,textarea{width:100%;font:inherit;color:var(--ink);background:var(--bg);bor
     <div class="scroll hidden" id="notifList"></div>
     <div class="pfoot hidden" id="notifFoot"><button id="markAll">Mark all as read</button></div>
   </div>
+  <div id="newView" class="pcol hidden">
+    <div class="chathead"><button id="nvBack">&larr; Back</button><b>Start a new chat</b></div>
+    <div class="scroll" style="padding:12px 14px">
+      <label class="mute" for="nvPhone">Customer phone number</label>
+      <input id="nvPhone" type="tel" inputmode="tel" autocomplete="off" placeholder="9876543210 or 919876543210">
+      <div id="nvMatches"></div>
+      <label class="mute" for="nvBiz" style="display:block;margin-top:10px">Business name</label>
+      <input id="nvBiz" maxlength="60">
+      <label class="mute" for="nvText" style="display:block;margin-top:10px">Your message (goes in the blank line of the template)</label>
+      <textarea id="nvText" maxlength="600" placeholder="We have fresh cakes and special offers available today!"></textarea>
+      <div class="mute" style="margin-top:10px">Preview of what the customer receives:</div>
+      <div class="msg" id="nvPreview" style="max-width:100%;margin-top:4px;font-size:13px"></div>
+      <div class="mute" style="margin-top:6px">This is your approved template, so the greeting, buttons and STOP line are added for you. WhatsApp may charge for it.</div>
+      <div class="err" id="nvErr" style="margin-top:6px"></div>
+      <div style="margin-top:8px;text-align:right"><button class="primary" id="nvSend">Send</button></div>
+    </div>
+  </div>
   <div id="chatBox" class="pcol hidden">
     <div class="chathead">
       <button id="chBack">&larr; Back</button>
       <div style="flex:1;min-width:0;line-height:1.3"><div><b id="chName"></b></div><div class="mute" style="font-size:12px"><span id="chPhone"></span> <span id="chStatus"></span></div></div>
       <button id="chToggle"></button>
+      <span style="position:relative">
+        <button id="chMenuBtn" aria-label="More options" title="More options">&#8942;</button>
+        <div id="chMenu" class="hidden" style="position:absolute;right:0;top:100%;margin-top:4px;background:var(--card);border:1px solid var(--line);border-radius:8px;box-shadow:0 6px 18px rgba(0,0,0,.25);z-index:30;min-width:150px;overflow:hidden">
+          <button id="chClear" style="display:block;width:100%;border:none;border-radius:0;text-align:left">Clear chat</button>
+          <button id="chDelete" class="err" style="display:block;width:100%;border:none;border-radius:0;text-align:left">Delete chat</button>
+        </div>
+      </span>
     </div>
     <div class="thread" id="thread"></div>
     <div class="composer">
@@ -303,7 +327,7 @@ input,textarea{width:100%;font:inherit;color:var(--ink);background:var(--bg);bor
     return new Date(t).toLocaleDateString();
   }
   function stKind(st){ return st === 'pending' ? 'warn' : st === 'active' ? 'info' : 'mute'; }
-  function stName(st){ return st === 'pending' ? 'Pending' : st === 'active' ? 'Active' : 'Resolved'; }
+  function stName(st){ return st === 'pending' ? 'Pending' : st === 'active' ? 'Active' : st === 'new' ? 'New' : 'Resolved'; }
   function loadInbox(){
     return api('/inbox').then(function(r){
       inbox = r.conversations || [];
@@ -346,18 +370,21 @@ input,textarea{width:100%;font:inherit;color:var(--ink);background:var(--bg);bor
       box.appendChild(b);
     });
   }
-  function conv(){ return inbox.filter(function(c){ return c.phone === current; })[0]; }
+  function conv(){
+    return inbox.filter(function(c){ return c.phone === current; })[0] || (current ? { phone: current, name: '', status: 'new', kind: 'owner', unread: 0 } : undefined);
+  }
   function refreshChatHead(){
     var c = conv(); if (!c) return;
     $('chName').textContent = c.name || 'Customer';
     $('chPhone').textContent = '+' + c.phone;
     var st = $('chStatus'); st.textContent = ''; st.appendChild(badge(stName(c.status), stKind(c.status)));
+    $('chToggle').classList.toggle('hidden', c.kind === 'owner' || c.status === 'new'); // nothing to resolve in a chat you started
     $('chToggle').textContent = c.status === 'resolved' ? 'Reopen' : 'Resolve';
     $('chToggle').title = c.status === 'resolved' ? 'Reopen this chat: the bot stays quiet' : 'Close this chat and turn the bot back on';
   }
   function openChat(phone){
     current = phone;
-    $('listView').classList.add('hidden'); $('chatBox').classList.remove('hidden');
+    showView('chatBox');
     $('chErr').textContent = ''; $('chText').value = '';
     $('chMode').textContent = 'Checking WhatsApp window...';
     refreshChatHead(); renderInbox();
@@ -378,7 +405,7 @@ input,textarea{width:100%;font:inherit;color:var(--ink);background:var(--bg);bor
       var atBottom = th.scrollHeight - th.scrollTop - th.clientHeight < 60;
       th.textContent = '';
       (r.messages || []).forEach(function(m){
-        var who = m.direction === 'in' ? 'cust' : (m.sender === 'admin' ? 'admin' : 'bot');
+        var who = m.direction === 'in' ? 'cust' : (m.sender === 'admin' || m.sender === 'broadcast' ? 'admin' : 'bot');
         var b = el('div', 'msg ' + who + (m.status === 'failed' ? ' failed' : ''));
         b.appendChild(document.createTextNode(m.text || ''));
         var meta = new Date(m.createdAt).toLocaleString([], { hour:'2-digit', minute:'2-digit', day:'numeric', month:'short' });
@@ -463,12 +490,60 @@ input,textarea{width:100%;font:inherit;color:var(--ink);background:var(--bg);bor
   }
   function openPanel(){
     $('panel').classList.remove('hidden');
-    if (!current) { $('listView').classList.remove('hidden'); $('chatBox').classList.add('hidden'); }
+    if (!current) showView('listView');
     loadInbox().catch(function(){}); loadNotifs().catch(function(){});
   }
   function closePanel(){ $('panel').classList.add('hidden'); }
   function backToList(){
-    current = null; $('chatBox').classList.add('hidden'); $('listView').classList.remove('hidden'); renderInbox();
+    current = null; showView('listView'); renderInbox();
+  }
+
+
+  // ----- start a new chat with any number -----
+  var customers = null;
+  function normPhone(v){
+    var p = String(v || '').replace(/[^0-9]/g, '');
+    if (/^[6-9][0-9]{9}$/.test(p)) p = '91' + p;
+    return /^[0-9]{8,15}$/.test(p) ? p : '';
+  }
+  function showView(id){
+    ['listView', 'newView', 'chatBox'].forEach(function(v){ $(v).classList.toggle('hidden', v !== id); });
+  }
+  function openNew(){
+    current = null; $('nvErr').textContent = ''; $('nvPhone').value = ''; $('nvText').value = ''; $('nvMatches').textContent = ''; $('nvBiz').value = business; renderPreview();
+    showView('newView'); $('nvPhone').focus();
+    if (!customers) api('/customers').then(function(r){ customers = r.customers || []; }).catch(function(){ customers = []; });
+  }
+  function renderPreview(){
+    var biz = $('nvBiz').value.trim() || business, msg = $('nvText').value.trim() || '(your message)';
+    $('nvPreview').textContent = 'Hello! \\ud83d\\udc4b\\n\\nThis is ' + biz + '.\\n\\n' + msg +
+      '\\n\\nTap one of the options below to get started. Our team will be happy to assist you!\\n\\nThank you for your time! \\u2764\\ufe0f\\n\\nIf you don\\'t wish to receive further updates, reply STOP.\\n[ Order Now ]  [ Other Services ]';
+  }
+  function renderMatches(){
+    var box = $('nvMatches'); box.textContent = '';
+    var q = $('nvPhone').value.trim().toLowerCase();
+    if (!q || !customers) return;
+    var digits = q.replace(/[^0-9]/g, '');
+    customers.filter(function(c){
+      return (c.name || '').toLowerCase().indexOf(q) >= 0 || (digits && (String(c.phone).indexOf(digits) >= 0 || String(c.mobile || '').indexOf(digits) >= 0));
+    }).slice(0, 5).forEach(function(c){
+      var b = el('div', 'conv');
+      b.appendChild(el('div', 'nm', c.name || ('+' + c.phone)));
+      b.appendChild(el('div', 'mute', '+' + c.phone + ' \\u00b7 ' + c.order_count + ' order(s)'));
+      b.onclick = function(){ $('nvPhone').value = c.phone; box.textContent = ''; $('nvText').focus(); };
+      box.appendChild(b);
+    });
+  }
+  function sendNew(){
+    var phone = normPhone($('nvPhone').value), text = $('nvText').value.trim(), biz = $('nvBiz').value.trim(), btn = $('nvSend');
+    if (!phone) { $('nvErr').textContent = 'Enter a valid phone number (10 digits, or with country code).'; return; }
+    if (!biz) { $('nvErr').textContent = 'Enter the business name.'; return; }
+    if (!text) { $('nvErr').textContent = 'Type your message.'; return; }
+    btn.disabled = true; btn.textContent = 'Sending...'; $('nvErr').textContent = '';
+    api('/messages/first', { method:'POST', body: JSON.stringify({ to: phone, businessName: biz, message: text }) })
+      .then(function(){ return loadInbox().catch(function(){}).then(function(){ openChat(phone); }); })
+      .catch(function(e){ $('nvErr').textContent = 'Not sent: ' + e.message; })
+      .then(function(){ btn.disabled = false; btn.textContent = 'Send'; });
   }
 
   function show(loggedIn){
@@ -558,6 +633,28 @@ input,textarea{width:100%;font:inherit;color:var(--ink);background:var(--bg);bor
     $('sound').textContent = 'Sound: ' + (soundOn ? 'On' : 'Off'); if (soundOn) beep();
   };
   $('pClose').onclick = closePanel;
+  $('pNew').onclick = openNew;
+  $('nvBack').onclick = function(){ showView('listView'); };
+  $('nvPhone').oninput = renderMatches;
+  $('nvSend').onclick = sendNew;
+  $('nvBiz').oninput = renderPreview;
+  $('nvText').addEventListener('input', renderPreview);
+  $('chMenuBtn').onclick = function(e){ e.stopPropagation(); $('chMenu').classList.toggle('hidden'); };
+  document.addEventListener('click', function(){ $('chMenu').classList.add('hidden'); });
+  $('chClear').onclick = function(){
+    if (!current || !confirm('Clear all messages in this chat from the dashboard? The customer keeps their own copy on WhatsApp.')) return;
+    var p = current;
+    api('/conversations/' + encodeURIComponent(p) + '/clear', { method:'POST', body:'{}' })
+      .then(function(){ return loadThread(true); }).then(loadInbox)
+      .catch(function(e){ $('chErr').textContent = e.message; });
+  };
+  $('chDelete').onclick = function(){
+    if (!current || !confirm('Delete this chat? Its messages are removed from the dashboard and any help request is closed (the bot answers this customer again). Orders are kept.')) return;
+    var p = current;
+    api('/conversations/' + encodeURIComponent(p) + '/delete', { method:'POST', body:'{}' })
+      .then(function(){ backToList(); return loadInbox(); })
+      .catch(function(e){ $('chErr').textContent = e.message; });
+  };
   $('chBack').onclick = backToList;
   $('tabChats').onclick = function(){ setTab('chats'); };
   $('tabOrders').onclick = function(){ setTab('orders'); };

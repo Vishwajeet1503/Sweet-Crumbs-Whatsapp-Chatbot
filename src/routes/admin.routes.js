@@ -55,7 +55,9 @@ router.get("/dashboard", (_req, res) => {
 router.use(authenticate);
 
 function phone(value) {
-  const p = String(value || "").replace(/[+\s()-]/g, "");
+  let p = String(value || "").replace(/[+\s()-]/g, "");
+  if (/^[6-9]\d{9}$/.test(p))
+    p = (process.env.DEFAULT_COUNTRY_CODE || "91") + p; // 9876543210 -> 919876543210
   return /^\d{8,15}$/.test(p) ? p : null;
 }
 function validateTemplate(req, res) {
@@ -168,6 +170,7 @@ router.post("/messages/broadcast", async (req, res) => {
         t.templateName,
         t.language,
         t.bodyParams,
+        { sender: "broadcast" },
       );
       results.push({
         to,
@@ -381,6 +384,25 @@ router.get("/inbox", async (_req, res, next) => {
         unread: meta.unread,
       });
     }
+    // Chats the owner started (first message from the dashboard) that have no handoff.
+    const known = new Set(conversations.map((c) => c.phone));
+    for (const p of (
+      await storage.listOwnerChatPhones(Date.now() - INBOX_WINDOW_MS)
+    ).slice(0, 50)) {
+      if (known.has(p)) continue;
+      const meta = await storage.conversationMeta(p, 0);
+      const order = orders.find((o) => o.phone === p);
+      conversations.push({
+        phone: p,
+        name: order ? order.name : "",
+        reason: "",
+        requestedAt: meta.last ? meta.last.createdAt : 0,
+        status: "active",
+        kind: "owner",
+        lastMessage: meta.last,
+        unread: meta.unread,
+      });
+    }
     const rank = { pending: 0, active: 1, resolved: 2 };
     conversations.sort(
       (a, b) =>
@@ -471,6 +493,76 @@ router.get("/events", async (req, res, next) => {
       changed: String(req.query.since || "") !== token,
       parts,
     });
+  } catch (e) {
+    next(e);
+  }
+});
+
+// ---------------- First message (fills the approved template) ----------------
+router.post("/messages/first", async (req, res) => {
+  const b = req.body || {};
+  const to = phone(b.to);
+  const businessName = String(b.businessName || config.businessName)
+    .replace(/\s+/g, " ")
+    .trim();
+  // Template variables cannot contain line breaks, tabs or long runs of spaces.
+  const message = String(b.message || "")
+    .replace(/\s*[\r\n\t]+\s*/g, " ")
+    .replace(/ {4,}/g, "   ")
+    .trim();
+  if (!to)
+    return res
+      .status(400)
+      .json({ error: "to must be a phone number with country code." });
+  if (!businessName || businessName.length > 60)
+    return res
+      .status(400)
+      .json({ error: "Business name must be 1 to 60 characters." });
+  if (!message || message.length > 600)
+    return res
+      .status(400)
+      .json({ error: "Message must be 1 to 600 characters." });
+  try {
+    const st = await contactState(to);
+    if (st.optedOut)
+      return res
+        .status(403)
+        .json({
+          error: "This customer replied STOP and must not be messaged.",
+        });
+    const r = await whatsapp.sendTemplate(
+      to,
+      "business_first_contact",
+      "en_US",
+      [businessName, message],
+    );
+    res.json({
+      ok: true,
+      to,
+      messageId: r.messages && r.messages[0] && r.messages[0].id,
+    });
+  } catch (e) {
+    res.status(502).json({ ok: false, error: e.message });
+  }
+});
+
+// ---------------- Clear / delete a chat (dashboard copy only) ----------------
+router.post("/conversations/:phone/clear", async (req, res, next) => {
+  try {
+    const to = phone(req.params.phone);
+    if (!to) return res.status(400).json({ error: "Invalid phone number." });
+    await storage.clearMessages(to);
+    res.json({ ok: true });
+  } catch (e) {
+    next(e);
+  }
+});
+router.post("/conversations/:phone/delete", async (req, res, next) => {
+  try {
+    const to = phone(req.params.phone);
+    if (!to) return res.status(400).json({ error: "Invalid phone number." });
+    await storage.deleteConversation(to);
+    res.json({ ok: true });
   } catch (e) {
     next(e);
   }

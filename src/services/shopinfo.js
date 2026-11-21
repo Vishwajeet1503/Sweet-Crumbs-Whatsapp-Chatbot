@@ -7,4 +7,13 @@ function pickupText() {
   return `Pickup address: ${address}` + (hours ? `\nOpen: ${hours}` : "") + (mapLink ? `\nMap: ${mapLink}` : "");
 }
 
-module.exports = { pickupText };
+// The approved "business_first_contact" template body, so chats show what the customer really received.
+function firstContactText(businessName, message) {
+  return (
+    `Hello! \u{1F44B}\n\nThis is ${businessName}.\n\n${message}\n\n` +
+    "Tap one of the options below to get started. Our team will be happy to assist you!\n\n" +
+    "Thank you for your time! \u2764\uFE0F\n\nIf you don't wish to receive further updates, reply STOP."
+  );
+}
+
+module.exports = { pickupText, firstContactText };

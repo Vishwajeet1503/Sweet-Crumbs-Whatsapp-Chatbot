@@ -98,7 +98,7 @@ test("an admin template message is logged with its text", async () => {
   const r = await admin("/admin/messages/customer", { method: "POST", body: JSON.stringify({ to: "915555555555", text: "Fresh cakes today" }) });
   assert.equal((await r.json()).mode, "template");
   const last = (await storage.listMessages("915555555555")).pop();
-  assert.match(last.text, /^\[Template business_first_contact\] .*Fresh cakes today/);
+  assert.match(last.text, /^Hello![\s\S]*Fresh cakes today[\s\S]*reply STOP\.$/);
 });
 
 test("a failed send is logged as failed and reported to the admin", async () => {

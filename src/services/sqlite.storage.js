@@ -510,6 +510,30 @@ function eventsParts() {
   };
 }
 
+// Phones the owner has written to one-to-one recently (broadcasts are tagged differently and excluded).
+function listOwnerChatPhones(sinceMs) {
+  return d()
+    .prepare(
+      "SELECT DISTINCT phone FROM messages WHERE direction = 'out' AND sender = 'admin' AND created_at > ?",
+    )
+    .all(sinceMs)
+    .map((r) => r.phone);
+}
+
+// Removes the dashboard copy of a chat. "clear" keeps the conversation; "delete" also forgets the request.
+// Orders and the customer's STOP / 24-hour-window record are never touched.
+function clearMessages(phone) {
+  d().prepare("DELETE FROM messages WHERE phone = ?").run(String(phone));
+  d()
+    .prepare("DELETE FROM conversation_reads WHERE phone = ?")
+    .run(String(phone));
+}
+function deleteConversation(phone) {
+  clearMessages(phone);
+  d().prepare("DELETE FROM history WHERE phone = ?").run(String(phone));
+  d().prepare("DELETE FROM handoffs WHERE phone = ?").run(String(phone));
+}
+
 function healthCheck() {
   try {
     const row = d().prepare("SELECT 1 AS ok").get();
@@ -542,6 +566,9 @@ module.exports = {
   addMessage,
   updateMessageStatus,
   listMessages,
+  clearMessages,
+  deleteConversation,
+  listOwnerChatPhones,
   eventsParts,
   addNotification,
   listNotifications,

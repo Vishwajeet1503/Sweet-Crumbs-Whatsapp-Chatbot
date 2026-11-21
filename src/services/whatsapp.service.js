@@ -1,3 +1,4 @@
+const { firstContactText } = require("./shopinfo");
 const { config } = require("../config/env");
 const { parseMarker } = require("../utils/validation");
 const logger = require("../utils/logger");
@@ -238,7 +239,10 @@ function buildTemplatePayload(to, name, language = "en_US", bodyParams = []) {
 // Send an approved WhatsApp template.
 async function sendTemplate(to, name, language, bodyParams, opts = {}) {
   const { sender = "admin", ...sendOpts } = opts;
-  const shown = `[Template ${name}] ${(bodyParams || []).join(" | ")}`;
+  const shown =
+    name === "business_first_contact" && (bodyParams || []).length === 2
+      ? firstContactText(bodyParams[0], bodyParams[1])
+      : `[Template ${name}] ${(bodyParams || []).join(" | ")}`;
   const payload = buildTemplatePayload(to, name, language, bodyParams);
   try {
     const res = await postMessage(payload, sendOpts);
