@@ -1,149 +1,85 @@
-# Sweet Crumbs WhatsApp AI Chatbot (Node.js + Express)
+# Sweet Crumbs WhatsApp Chatbot
 
-A WhatsApp chatbot for a cake shop. It is a Node.js rebuild of the n8n workflow "Sweet Crumbs - WhatsApp Live Tap".
+A WhatsApp cake-shop assistant with an owner dashboard. Customers order, pay, track and chat on WhatsApp.
+The owner manages orders, payments and customer chats from a web dashboard.
 
-**How it works (simple):**
-- Tap menus, order steps, prices, tracking, invoice and cancel are done by normal code (fast, free, always correct).
-- The AI (LLM) is used only for free-text questions the code does not understand. This saves cost.
-- Orders and chat state are stored in a local SQLite file (`data/chatbot.db`).
+Stack: Node.js + Express (Vercel), Neon PostgreSQL, Meta WhatsApp Cloud API, Razorpay. No paid extras are needed.
 
-## What you need
-- Windows 10/11, **Node.js 22.5 or newer** (https://nodejs.org, choose LTS 22 or higher). Check: `node -v`
-- VS Code (https://code.visualstudio.com)
-- A Meta developer app with WhatsApp (test number is fine)
-- (Optional) an LLM API key (Gemini or any OpenAI-compatible) and Razorpay test keys
+## What it does
 
-## 1. Windows setup (step by step)
-1. Unzip `whatsapp-ai-chatbot.zip` to e.g. `C:\projects\whatsapp-ai-chatbot`.
-2. VS Code: File > Open Folder > choose that folder.
-3. Open the terminal: Terminal > New Terminal (PowerShell is fine).
-4. Install: `npm install`
-5. Copy the settings file: `copy .env.example .env`
-6. Open `.env` and fill the values (see table below). Never share this file.
-7. Run the tests: `npm test` (all should pass; they use fake data, no internet needed).
-8. Start: `npm start` — you should see `Listening on http://localhost:3000`.
-9. Open http://localhost:3000/health in the browser. You should see `{"ok":true}`.
+**Customer side (WhatsApp)**
+- Order flow with Back / Cancel at every step; a stuck order is cleared after 30 minutes of silence.
+- Razorpay payment link, order tracking, invoice, cancel an unpaid order.
+- "HUMAN" hands the chat to the owner; "MENU" brings the bot back. STOP / START opt out and in.
+- Automatic messages when the owner marks an order Paid, Preparing, Ready, Dispatched, Completed or Cancelled.
 
-### .env values
-| Name | What to put |
+**Owner side (`/admin/dashboard`)**
+- Orders with filters, search and one-click actions (Mark paid, Preparing, Ready, Dispatched, Completed, Cancel).
+- Round chat icon (bottom-right) with a red badge for unread messages and alerts.
+  - **Chats:** customers who asked for a human. Status Pending / Active / Resolved, unread counts, full conversation, reply box, Resolve and Reopen.
+  - **Alerts:** new orders and payments, with mark-as-read.
+- Updates itself every 5 seconds while the tab is open (no refresh needed).
+- Replies are free inside WhatsApp's 24-hour window; outside it they go through the approved `business_first_contact` template (Marketing category, charged by WhatsApp).
+
+## Setup
+
+1. `npm install`
+2. Copy `.env.example` to `.env` and fill it in (table below).
+3. `npm run dev` for local use, or deploy to Vercel and set the same variables in Settings -> Environment Variables.
+4. In Meta (WhatsApp -> Configuration) set the webhook URL to `https://YOUR-APP.vercel.app/webhook` and the verify token to your `VERIFY_TOKEN`; subscribe to `messages`.
+5. In Razorpay (Settings -> Webhooks) add `https://YOUR-APP.vercel.app/razorpay/webhook`, event `payment_link.paid`, and put the secret in `RAZORPAY_WEBHOOK_SECRET`.
+6. Open `https://YOUR-APP.vercel.app/admin/dashboard` and enter your `ADMIN_API_KEY`.
+
+## Environment variables
+
+| Variable | Needed | What it is |
+|---|---|---|
+| `META_ACCESS_TOKEN` | yes | WhatsApp system-user token |
+| `PHONE_NUMBER_ID` | yes | WhatsApp phone number ID |
+| `VERIFY_TOKEN` | yes | Any long random text; must match Meta's webhook setting |
+| `APP_SECRET` | yes | Meta app secret; used to check webhook signatures |
+| `ADMIN_API_KEY` | yes | Long random password for the dashboard |
+| `DATABASE_URL` | yes on Vercel | Neon connection string |
+| `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET` | for real payments | Without them local testing uses a fake link; production refuses to send fake links |
+| `RAZORPAY_WEBHOOK_SECRET` | for auto "Paid" | Same secret as in the Razorpay webhook. Unset = webhook answers 503 |
+| `BUSINESS_NAME` | optional | Shown in the dashboard and template messages |
+| `CUSTOMER_STATUS_MESSAGES` | optional | `off` stops automatic order-status messages |
+| `SESSION_TIMEOUT_MS` | optional | Stuck-order timeout; default 1800000 (30 min) |
+| `GRAPH_API_VERSION` | optional | Default in `.env.example` |
+| `REQUIRE_SIGNATURE` | local only | `false` skips webhook signature checks; never in production |
+| `DB_DRIVER`, `DB_PATH` | local only | `sqlite` and a file path for local development |
+| `LLM_PROVIDER`, `LLM_API_KEY`, `LLM_MODEL`, `LLM_BASE_URL` | optional | Free-text answers; `mock` by default |
+
+## Everyday use
+
+- **Tests:** `npm test` (the Postgres test is skipped unless `TEST_DATABASE_URL` is set; add `PGSSL=disable` for a local database without TLS).
+- **Backup:** `npm run backup` saves `backups/<date>/backup.json` and `orders.csv` from your Neon database. Run it weekly and before big changes. The folder holds customer data: keep it private (it is git-ignored).
+- **Restore:** import the JSON rows back with your own SQL tool, or ask a developer; the backup is a plain read-only export.
+
+## How it is built
+
+- `src/controllers/webhook.controller.js` receives WhatsApp events. All work finishes before the 200 reply (Vercel freezes the function afterwards). Each WhatsApp message id is processed once, and messages older than 5 minutes are ignored.
+- `src/services/chatbot.service.js` holds the conversation flow; `whatsapp.service.js` sends messages; `orderstatus.service.js` sends status updates; `payment.service.js` makes payment links.
+- `src/routes/admin.routes.js` is the dashboard API; every route except the page itself needs the `x-admin-api-key` header. Ten wrong keys lock an address for 15 minutes.
+- `src/routes/razorpay.routes.js` checks Razorpay's signature, matches the amount, and marks the order paid once.
+- Storage: `postgres.storage.js` (Neon) and `sqlite.storage.js` (local). Tables are created automatically on the first request.
+- `src/views/dashboard.js` is one self-contained page. Customer text is always shown as plain text, never as HTML.
+- Live updates: the page asks `/admin/events` every 5 seconds and reloads only what changed.
+
+## Troubleshooting
+
+| Problem | Check |
 |---|---|
-| PORT | 3000 |
-| META_ACCESS_TOKEN | System User permanent token (Meta Business Settings > System users) |
-| PHONE_NUMBER_ID | WhatsApp > API Setup page |
-| VERIFY_TOKEN | Any long random text you invent (must match Meta's webhook page) |
-| APP_SECRET | App settings > Basic > App secret |
-| GRAPH_API_VERSION | v25.0 (v26.0 is also available; v25.0 is supported until 2028) |
-| REQUIRE_SIGNATURE | true (use false only for Postman tests) |
-| LLM_PROVIDER | `mock` (no AI, free), `gemini`, or `openai` (any OpenAI-compatible API) |
-| LLM_API_KEY, LLM_MODEL, LLM_BASE_URL | From your LLM provider. BASE_URL only for `openai` type |
-| RAZORPAY_KEY_ID / SECRET | Optional. Empty = a fake test link is shown |
+| Bot does not reply | Vercel logs; webhook URL and verify token in Meta; `APP_SECRET`; token expired |
+| Dashboard says "Wrong admin key" | `ADMIN_API_KEY` in Vercel matches what you type; after 10 wrong tries wait 15 minutes |
+| Dashboard shows an error after a deploy | Vercel logs, search `HTTP ERROR`; make sure all files from the update were replaced |
+| Payment not marked Paid automatically | Razorpay webhook delivery log: 401 = secret mismatch, 503 = `RAZORPAY_WEBHOOK_SECRET` missing |
+| Customer not told about a status change | Their last message was over 23 hours ago (WhatsApp window closed), or they sent STOP |
+| Reply to customer sent as a template | The 24-hour window is closed; the dashboard says so above the reply box |
+| Payment link fails | Vercel logs, search `RAZORPAY ERROR` |
 
-## 2. Public HTTPS URL for local testing (tunnel)
-Meta cannot reach `localhost`. Use a tunnel while your server runs:
-- Cloudflare: install `cloudflared`, then `cloudflared tunnel --url http://localhost:3000`
-- or ngrok: `ngrok http 3000`
+## Safety notes
 
-Copy the `https://....` address it prints. Note: free tunnel URLs change every restart, so update Meta each time.
-
-## 3. Meta configuration
-1. developers.facebook.com > your app > WhatsApp > Configuration.
-2. Callback URL: `https://YOUR-TUNNEL-URL/webhook`
-3. Verify token: the same as `VERIFY_TOKEN` in `.env`. Click Verify and save (server must be running).
-4. Under Webhook fields, subscribe to **messages**.
-5. Make sure your app is subscribed to your WhatsApp Business Account. If real messages do not arrive (this happened in the n8n setup), run (replace values, keep your token private):
-   `POST https://graph.facebook.com/v25.0/<WABA_ID>/subscribed_apps` with header `Authorization: Bearer <token>`.
-6. On the test number you can only message up to 5 verified recipient numbers.
-
-## 4. Real WhatsApp test
-1. Server + tunnel running, `REQUIRE_SIGNATURE=true`.
-2. From a verified phone, send `hi` to the test number. You should get the "Choose option" list.
-3. Try: Browse Cakes, Check Prices, Place an Order (full flow), Track My Order, cancel, `HUMAN`, a past date like `01/01/2020`, quantity `50`.
-4. Watch the terminal logs. A "send failed" log shows the Graph API error text.
-
-Remember: free-form replies only work inside the 24-hour window after the customer's last message. Messages outside it need approved templates (not built here).
-
-## 5. Project structure
-```
-src/server.js                      Express app
-src/config/env.js                  Reads .env
-src/routes/webhook.routes.js       GET (verify) + POST (events)
-src/controllers/webhook.controller.js  Signature check, dedupe, status events
-src/handlers/{text,interactive,media}.handler.js
-src/services/chatbot.service.js    Business logic (menus, order flow, tracking, cancel)
-src/services/llm.service.js        LLM adapter: mock | gemini | openai-compatible
-src/services/whatsapp.service.js   Graph API sender, buttons/lists, retries
-src/services/payment.service.js    Razorpay payment link (paise = rupees x 100)
-src/services/storage.service.js    SQLite (node:sqlite)
-tests/                             26 tests (node:test)
-postman/                           Postman collection
-examples/                          Sample webhook payloads and mock API responses
-```
-
-## 6. Features
-Same as the n8n bot: main menu list, catalogue, prices, ordering (flavour, size, quantity 1-10, name, 10-digit mobile, dd/mm/yyyy date with past-date block, time with AM/PM, pickup/delivery, address, cake message), summary with Yes/Cancel, payment link, tracking and invoice (Order ID + mobile must match), cancel only while payment is Pending, duplicate-order guard, duplicate-message filter, HUMAN (honest: no fake owner alert), friendly error message, bounded retries.
-
-## 7. Costs (typical, check current prices)
-- Node server: free locally; a small cloud server costs a few dollars/month.
-- WhatsApp: replies inside 24h to a customer message are free; business-started template messages are charged per message by Meta.
-- LLM: only used for unknown free text, with a short prompt and the last 6 messages, so it is small. Gemini has a free tier (can be slow or rate-limited).
-- Razorpay: per-transaction fee when customers pay.
-
-## 8. Limits (be honest)
-- Payment status is NOT automatic. The owner must set Paid manually (a Razorpay webhook is not built).
-- The owner/chef Google Sheets are replaced by SQLite; there is no owner dashboard yet. View data with any SQLite viewer (e.g. DB Browser for SQLite).
-- Sessions are kept in SQLite, but one server only (no clustering).
-- Images/voice are not understood.
-- The LLM is not allowed to create orders; this is deliberate.
-- `node:sqlite` is marked experimental in Node 22 (works fine; the warning is hidden).
-
-## 9. Troubleshooting
-- `Missing in .env: ...` — fill those names in `.env`.
-- Verify fails in Meta — server not running, wrong tunnel URL, or VERIFY_TOKEN mismatch.
-- 401 on POST — APP_SECRET wrong (or Postman test without `REQUIRE_SIGNATURE=false`).
-- Bot silent — check logs for "send failed": expired token (#190), recipient not in allowed list (#131030), outside 24h window (#131047).
-- `node:sqlite` not found — update Node to 22.5+.
-
-
-## Production safety notes
-
-- Keep `REQUIRE_SIGNATURE=true` in production. Startup validation rejects `REQUIRE_SIGNATURE=false` when `NODE_ENV=production`.
-- `/health` checks SQLite readiness and returns HTTP 503 if the database check fails.
-- When `NODE_ENV=production`, missing Razorpay credentials cause payment-link creation to fail safely; the app will not send the example.com test payment link to a real customer. Configure and test Razorpay before accepting real orders.
-- This project does not yet implement a signature-verified Razorpay payment webhook. Payment status must remain pending until the shop owner verifies payment or a verified payment integration is added. Do not advertise automatic payment confirmation.
-- The SQLite database contains personal customer/order data. Do not include `data/chatbot.db`, `.env`, logs, or real customer data in client delivery packages. Configure encrypted backups, access restrictions, retention, and deletion procedures before production use.
-
-
-## 10. Owner-initiated messages and bulk broadcasts
-
-The owner API is protected by `ADMIN_API_KEY` (header `x-admin-api-key`). Set a long random value in `.env` before restarting the server. Never expose this key in a public frontend or commit `.env`.
-
-**Important:** outside the 24-hour customer-service window, WhatsApp requires an approved message template. Create/approve templates in WhatsApp Manager first. The API sends template messages only; it does not bypass Meta rules. Marketing messages must only go to customers who explicitly opted in. The current customer list is derived from order history and does NOT prove marketing consent.
-
-- `GET /admin/customers` — list distinct customer phone numbers found in orders.
-- `POST /admin/messages/send` — send one approved template.
-- `POST /admin/messages/broadcast` — send the same approved template to 1-100 unique phone numbers sequentially.
-
-Example single send:
-```json
-{
-  "to": "919876543210",
-  "templateName": "order_update",
-  "language": "en_US",
-  "bodyParams": ["Asha", "O-1001"]
-}
-```
-
-Example bulk utility broadcast:
-```json
-{
-  "purpose": "utility",
-  "phones": ["919876543210", "919812345678"],
-  "templateName": "order_update",
-  "language": "en_US",
-  "bodyParams": ["Asha", "O-1001"]
-}
-```
-
-For marketing broadcasts, additionally set `"purpose": "marketing"` and `"marketingOptInConfirmed": true` ONLY after independently verifying every recipient opted in. This confirmation is an owner assertion, not an automated consent database.
-
-Use Postman with `POST http://localhost:3000/admin/messages/send` or `/admin/messages/broadcast`, `Content-Type: application/json`, and `x-admin-api-key: YOUR_ADMIN_API_KEY`. The send API returns per-recipient Graph API success/failure; acceptance by Meta is not proof of delivery. Delivery status arrives separately through the existing webhook.
+- Never commit `.env` or the `backups/` folder.
+- Rotate `ADMIN_API_KEY` and the Meta token if they were ever shared.
+- Free-form WhatsApp messages only work within 24 hours of the customer's last message; this app respects that and STOP requests.
