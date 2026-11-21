@@ -2,6 +2,7 @@
 // Only free-form messages are used (inside WhatsApp's 24-hour window), so this costs nothing.
 const storage = require("./storage.service");
 const whatsapp = require("./whatsapp.service");
+const { pickupText } = require("./shopinfo");
 
 const WINDOW_MS = 23 * 60 * 60 * 1000;
 const rs = (n) => "Rs " + Number(n || 0).toLocaleString("en-IN");
@@ -16,7 +17,7 @@ function statusMessage(action, o) {
     case "ready":
       return o.receive === "Delivery"
         ? `Your order ${id} is ready and will be dispatched soon.`
-        : `Your order ${id} is ready for pickup. See you soon!`;
+        : `Your order ${id} is ready for pickup. See you soon!` + (pickupText() ? `\n\n${pickupText()}` : "");
     case "dispatched":
       return `Your order ${id} is on its way to you.`;
     case "completed":

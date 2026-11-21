@@ -10,6 +10,11 @@ const config = {
   verifyToken: process.env.VERIFY_TOKEN || "",
   adminApiKey: process.env.ADMIN_API_KEY || "",
   businessName: process.env.BUSINESS_NAME || "Sweet Crumbs",
+  shop: {
+    address: (process.env.SHOP_ADDRESS || "").trim(),
+    mapLink: (process.env.SHOP_MAP_LINK || "").trim(),
+    hours: (process.env.SHOP_HOURS || "").trim(),
+  },
   appSecret: process.env.APP_SECRET || "",
   graphVersion: process.env.GRAPH_API_VERSION || "v25.0",
   requireSignature: bool(process.env.REQUIRE_SIGNATURE, true),

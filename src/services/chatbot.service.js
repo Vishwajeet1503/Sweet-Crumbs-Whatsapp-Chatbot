@@ -5,6 +5,7 @@ const payment = require("./payment.service");
 const { flavours, price, SIZES, CATALOGUE } = require("./catalogue");
 const v = require("../utils/validation");
 const { notifyOwner, dashboardLink } = require("./notify.service");
+const { pickupText } = require("./shopinfo");
 
 // Words that ask for a person, and words that bring the bot back after a handoff.
 const HUMAN = ["human", "talk to shop owner", "support"];
@@ -333,10 +334,13 @@ const flows = {
       }
     }
     if (!link.ok)
-      return `Your order ${order.order_id} is saved (Total ${rs(order.total)}), but I could not create the payment link right now. Please type HUMAN and the shop owner will help.\n[BUTTONS: Main menu | Talk to Shop Owner]`;
+      return `Your order ${order.order_id} is saved (Total ${rs(order.total)}), but I could not create the payment link right now. Please type HUMAN and the shop owner will help.${order.receive === "Pickup" && pickupText() ? "\n\n" + pickupText() : ""}\n[BUTTONS: Main menu | Talk to Shop Owner]`;
     await storage.setPaymentLink(order.order_id, link.url);
     return (
       `Order confirmed! Your Order ID is ${order.order_id}.\nTotal: ${rs(order.total)}\nPay here: ${link.url}\nPayment shows as Pending until the shop owner verifies it.` +
+      (order.receive === "Pickup" && pickupText()
+        ? `\n\n${pickupText()}`
+        : "") +
       (link.test ? "\n(Test link - Razorpay keys not set)" : "") +
       "\n[BUTTONS: Track My Order | Main menu]"
     );
@@ -362,7 +366,7 @@ const flows = {
       return "I couldn't find an order matching that Order ID and mobile number.\n[BUTTONS: Main menu | Talk to Shop Owner]";
     }
     if (s.draft.kind === "invoice") {
-      return `INVOICE ${order.order_id}\nCustomer: ${order.name}\nItem: ${order.flavour}, ${order.size} x ${order.qty}\nTotal: ${rs(order.total)}\nPayment: ${order.payment_status}\nDate & Time: ${order.required_at}\nReceive: ${order.receive}\n[BUTTONS: Main menu | Track My Order]`;
+      return `INVOICE ${order.order_id}\nCustomer: ${order.name}\nItem: ${order.flavour}, ${order.size} x ${order.qty}\nTotal: ${rs(order.total)}\nPayment: ${order.payment_status}\nDate & Time: ${order.required_at}\nReceive: ${order.receive}${order.receive === "Pickup" && pickupText() ? "\n" + pickupText() : ""}\n[BUTTONS: Main menu | Track My Order]`;
     }
     const canCancel =
       order.payment_status === "Pending" && order.order_status !== "Cancelled";
