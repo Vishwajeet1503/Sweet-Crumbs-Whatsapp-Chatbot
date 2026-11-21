@@ -295,6 +295,19 @@ const flows = {
       console.error("NOTIFICATION ERROR", e.message);
     }
     const link = await payment.createPaymentLink(order);
+    if (!link.ok) {
+      // Show the owner exactly why the link failed (Razorpay's own message), in the dashboard Alerts.
+      try {
+        await storage.addNotification({
+          type: "payment_link_failed",
+          refId: order.order_id,
+          title: `Payment link failed for ${order.order_id}`,
+          body: `${link.reason || "unknown"}: ${link.detail || ""}`,
+        });
+      } catch (e) {
+        console.error("NOTIFICATION ERROR", e.message);
+      }
+    }
     if (!link.ok)
       return `Your order ${order.order_id} is saved (Total ${rs(order.total)}), but I could not create the payment link right now. Please type HUMAN and the shop owner will help.\n[BUTTONS: Main menu | Talk to Shop Owner]`;
     await storage.setPaymentLink(order.order_id, link.url);
