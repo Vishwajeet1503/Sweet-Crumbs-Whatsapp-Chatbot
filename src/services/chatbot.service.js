@@ -1,5 +1,6 @@
 const storage = require("./storage.service");
 const llm = require("./llm.service");
+const { config } = require("../config/env");
 const payment = require("./payment.service");
 const { flavours, price, SIZES, CATALOGUE } = require("./catalogue");
 const v = require("../utils/validation");
@@ -171,8 +172,31 @@ async function route(phone, text, t, s) {
     if (r) return r;
   }
 
-  // ---- unknown / free text -> deterministic fallback ----
-  return llm.UNCLEAR;
+  // ---- unknown / free text -> the LLM (if configured), otherwise the fixed fallback ----
+  return (await askLlm(phone, text)) || llm.UNCLEAR;
+}
+
+// Asks the AI model about free text. Returns a ready reply, or null so the caller uses the fixed fallback.
+async function askLlm(phone, text) {
+  if (config.llm.provider === "mock" || !config.llm.apiKey) return null; // not set up: stay deterministic
+  if (!text || text.length > 500) return null; // long messages are not worth the cost
+  try {
+    let history = await storage.getHistory(phone);
+    const last = history[history.length - 1];
+    if (last && last.role === "user" && last.text === text)
+      history = history.slice(0, -1); // asked separately below
+    const raw = await llm.ask(history, text);
+    if (!raw) return null;
+    const clean = raw
+      .replace(/\[(BUTTONS|LIST):[^\]]*\]/gi, "") // the model must never inject button markup
+      .replace(/[*_`#]/g, "")
+      .trim()
+      .slice(0, 600);
+    return clean ? `${clean}\n[BUTTONS: Order now | Main menu]` : null;
+  } catch (e) {
+    console.error("LLM ERROR", e.message);
+    return null;
+  }
 }
 
 const flows = {

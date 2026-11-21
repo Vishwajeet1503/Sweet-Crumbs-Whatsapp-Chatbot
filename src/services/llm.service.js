@@ -54,7 +54,8 @@ const providers = {
         ],
       }),
     });
-    if (!res.ok) throw new Error(`LLM ${res.status}`);
+    if (!res.ok)
+      throw new Error(`LLM ${res.status} ${(await res.text()).slice(0, 200)}`);
     const j = await res.json();
     return j.choices?.[0]?.message?.content?.trim() || "";
   },
@@ -71,7 +72,15 @@ const providers = {
         },
         body: JSON.stringify({
           systemInstruction: { parts: [{ text: SYSTEM }] },
-          generationConfig: { maxOutputTokens: 200, temperature: 0.3 },
+          // Gemini 2.5 "flash" models spend output tokens on hidden thinking; with a small limit the visible
+          // answer can come back empty. Thinking is switched off for them (2.5 pro cannot be switched off).
+          generationConfig: {
+            maxOutputTokens: 300,
+            temperature: 0.3,
+            ...(/2\.5-flash/.test(model)
+              ? { thinkingConfig: { thinkingBudget: 0 } }
+              : {}),
+          },
           contents: [
             ...history.map((h) => ({
               role: h.role === "bot" ? "model" : "user",
@@ -82,7 +91,8 @@ const providers = {
         }),
       },
     );
-    if (!res.ok) throw new Error(`LLM ${res.status}`);
+    if (!res.ok)
+      throw new Error(`LLM ${res.status} ${(await res.text()).slice(0, 200)}`);
     const j = await res.json();
     return (
       j.candidates?.[0]?.content?.parts
@@ -96,12 +106,24 @@ const providers = {
 // Returns reply text, or null if the LLM failed (caller shows friendly fallback).
 async function ask(history, text) {
   const p = providers[config.llm.provider];
-  if (!p) return null;
-  if (config.llm.provider !== "mock" && !config.llm.apiKey) return null;
+  if (!p) {
+    console.error(
+      "LLM ERROR unknown LLM_PROVIDER:",
+      config.llm.provider,
+      "(use gemini, openai or mock)",
+    );
+    return null;
+  }
+  if (config.llm.provider !== "mock" && !config.llm.apiKey) {
+    console.error("LLM ERROR LLM_API_KEY is not set");
+    return null;
+  }
   try {
     const out = await withRetry(() => p(history, text));
+    if (!out) console.error("LLM ERROR empty answer from", config.llm.provider);
     return out || null;
-  } catch (_) {
+  } catch (e) {
+    console.error("LLM ERROR", config.llm.provider, e.message);
     return null;
   }
 }
