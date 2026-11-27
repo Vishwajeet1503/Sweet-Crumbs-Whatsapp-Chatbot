@@ -534,6 +534,15 @@ function deleteConversation(phone) {
   d().prepare("DELETE FROM handoffs WHERE phone = ?").run(String(phone));
 }
 
+// A customer's orders that are still in progress. Picked-up / delivered orders are hidden (kept in the database).
+function listOrdersByPhone(phone, limit = 9) {
+  return d()
+    .prepare(
+      "SELECT * FROM orders WHERE phone = ? AND order_status != 'Completed' AND COALESCE(delivery_status, '') NOT IN ('Picked Up', 'Delivered') ORDER BY n DESC LIMIT ?",
+    )
+    .all(String(phone), Math.min(Math.max(Number(limit) || 9, 1), 20));
+}
+
 function healthCheck() {
   try {
     const row = d().prepare("SELECT 1 AS ok").get();
@@ -588,6 +597,7 @@ module.exports = {
   getContact,
   setOptOut,
   listOrders,
+  listOrdersByPhone,
   setOrderField,
   openHandoff,
   getHandoff,

@@ -86,30 +86,22 @@ test("full order, duplicate guard, track, invoice, cancel", async () => {
   await say("Skip");
   assert.match(await say("Yes, confirm"), /already placed as O-1001/);
 
-  // wrong mobile reveals nothing
-  await say("Track My Order");
-  await say("O-1001");
-  assert.match(await say("9000000000"), /couldn't find/);
-  // right mobile
-  await say("Track My Order");
-  await say("O-1001");
-  const tr = await say("9876543210");
+  // another WhatsApp number sees nothing of this order
+  assert.match(await say("Track My Order", "919999999999"), /no active orders/);
+  // the owner of the order: a single active order opens directly, no Order ID needed
+  const tr = await say("Track My Order");
   assert.match(tr, /Payment: Pending/);
   assert.match(tr, /Cancel this order/);
   assert.match(await say("Cancel this order"), /Yes, cancel it/);
   assert.match(await say("Yes, cancel it"), /cancelled/);
   assert.equal(storage.getOrder("O-1001").order_status, "Cancelled");
 
-  await say("Request an Invoice");
-  await say("O-1001");
-  assert.match(await say("9876543210"), /INVOICE O-1001/);
+  assert.match(await say("Request an Invoice"), /INVOICE O-1001/);
 });
 
 test("paid order cannot be cancelled", async () => {
   storage.setPaymentStatus("O-1001", "Paid");
-  await say("Track My Order");
-  await say("O-1001");
-  const r = await say("9876543210");
+  const r = await say("Track My Order");
   assert.doesNotMatch(r, /Cancel this order/);
 });
 

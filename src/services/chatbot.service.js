@@ -162,8 +162,11 @@ async function route(phone, text, t, s) {
     return PROMPTS.o_flavour();
   }
   if (t === "track my order" || t === "request an invoice") {
-    await save("x_id", { kind: t === "track my order" ? "track" : "invoice" });
-    return "Please send your Order ID (for example O-1001).";
+    return startOrderLookup(
+      phone,
+      t === "track my order" ? "track" : "invoice",
+      save,
+    );
   }
 
   // ---- stateful flows ----
@@ -198,6 +201,49 @@ async function askLlm(phone, text) {
     console.error("LLM ERROR", e.message);
     return null;
   }
+}
+
+const ORDER_LIST_MAX = 9; // a WhatsApp list holds 10 rows; one is kept for "Cancel"
+
+// Shows the customer's own orders that are still in progress, so they pick one instead of typing an Order ID.
+async function startOrderLookup(phone, kind, save) {
+  const orders = await storage.listOrdersByPhone(phone, ORDER_LIST_MAX);
+  if (!orders.length) {
+    await save("idle", {});
+    return "You have no active orders right now. (Orders that were picked up or delivered are not listed.)\n[BUTTONS: Place an Order | Main menu]";
+  }
+  if (orders.length === 1) return showOrder(phone, orders[0], kind, save); // nothing to choose between
+  await save("x_id", { kind });
+  const lines = orders
+    .map(
+      (o) =>
+        `${o.order_id} - ${o.flavour}, ${o.size} x ${o.qty} - ${o.order_status}`,
+    )
+    .join("\n");
+  const ask =
+    kind === "invoice"
+      ? "Which order do you need the invoice for?"
+      : "Which order do you want to track?";
+  return `${ask}\n${lines}\n[LIST: Choose Order | ${orders.map((o) => o.order_id).join(" | ")} | Cancel]`;
+}
+
+async function showOrder(phone, order, kind, save) {
+  if (kind === "invoice") {
+    await save("idle", {});
+    return `INVOICE ${order.order_id}\nCustomer: ${order.name}\nItem: ${order.flavour}, ${order.size} x ${order.qty}\nTotal: ${rs(order.total)}\nPayment: ${order.payment_status}\nDate & Time: ${order.required_at}\nReceive: ${order.receive}${order.receive === "Pickup" && pickupText() ? "\n" + pickupText() : ""}\n[BUTTONS: Main menu | Track My Order]`;
+  }
+  const canCancel =
+    order.payment_status === "Pending" && order.order_status !== "Cancelled";
+  await storage.saveSession(phone, {
+    state: "idle",
+    draft: { lastOrder: order.order_id },
+  });
+  return (
+    `Order ${order.order_id}\nOrder status: ${order.order_status}\nPayment: ${order.payment_status}\nDelivery: ${order.delivery_status}\nTotal: ${rs(order.total)}\n` +
+    (canCancel
+      ? "[BUTTONS: Cancel this order | Main menu]"
+      : "[BUTTONS: Main menu | Talk to Shop Owner]")
+  );
 }
 
 const flows = {
@@ -347,39 +393,17 @@ const flows = {
   },
 
   // ----- track / invoice / cancel -----
+  // The customer picks an order from the list we showed (or types an Order ID that belongs to this number).
   async x_id(phone, text, t, s, save) {
     const m = text.match(/O-\d+/i);
-    if (!m) {
-      return "Please send a valid Order ID, for example O-1001.";
+    const order = m ? await storage.getOrder(m[0].toUpperCase()) : null;
+    if (!order || order.phone !== phone) {
+      return (
+        "I couldn't find that order on this number.\n" +
+        (await startOrderLookup(phone, s.draft.kind, save))
+      );
     }
-    await save("x_mobile", {
-      ...s.draft,
-      orderId: m[0].toUpperCase(),
-    });
-    return "Please send the 10-digit mobile number used for this order.";
-  },
-  async x_mobile(phone, text, t, s, save) {
-    const mob = v.validMobile(text);
-    const order = await storage.getOrder(s.draft.orderId);
-    await save("idle", {});
-    if (!mob || !order || order.mobile !== mob) {
-      return "I couldn't find an order matching that Order ID and mobile number.\n[BUTTONS: Main menu | Talk to Shop Owner]";
-    }
-    if (s.draft.kind === "invoice") {
-      return `INVOICE ${order.order_id}\nCustomer: ${order.name}\nItem: ${order.flavour}, ${order.size} x ${order.qty}\nTotal: ${rs(order.total)}\nPayment: ${order.payment_status}\nDate & Time: ${order.required_at}\nReceive: ${order.receive}${order.receive === "Pickup" && pickupText() ? "\n" + pickupText() : ""}\n[BUTTONS: Main menu | Track My Order]`;
-    }
-    const canCancel =
-      order.payment_status === "Pending" && order.order_status !== "Cancelled";
-    await storage.saveSession(phone, {
-      state: "idle",
-      draft: { lastOrder: order.order_id },
-    });
-    return (
-      `Order ${order.order_id}\nOrder status: ${order.order_status}\nPayment: ${order.payment_status}\nDelivery: ${order.delivery_status}\nTotal: ${rs(order.total)}\n` +
-      (canCancel
-        ? "[BUTTONS: Cancel this order | Main menu]"
-        : "[BUTTONS: Main menu | Talk to Shop Owner]")
-    );
+    return showOrder(phone, order, s.draft.kind, save);
   },
   async cancel_confirm(phone, text, t, s, save) {
     const id = s.draft.orderId;
