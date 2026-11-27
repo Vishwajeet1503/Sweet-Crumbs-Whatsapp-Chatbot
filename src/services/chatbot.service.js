@@ -7,24 +7,14 @@ const v = require("../utils/validation");
 const { notifyOwner, dashboardLink } = require("./notify.service");
 const { pickupText } = require("./shopinfo");
 
+
 // Words that ask for a person, and words that bring the bot back after a handoff.
 const HUMAN = ["human", "talk to shop owner", "support"];
-const RESUME = [
-  "menu",
-  "main menu",
-  "hi",
-  "hello",
-  "hey",
-  "start",
-  "order now",
-  "place an order",
-  "cancel",
-];
+const RESUME = ["menu", "main menu", "hi", "hello", "hey", "start", "order now", "place an order", "cancel"];
 const HANDOFF_MAX_MS = 12 * 60 * 60 * 1000; // the bot returns by itself after 12 hours
 
 // An unfinished order is dropped when the customer comes back after this long (default 30 minutes).
-const sessionTimeoutMs = () =>
-  Number(process.env.SESSION_TIMEOUT_MS) || 30 * 60 * 1000;
+const sessionTimeoutMs = () => Number(process.env.SESSION_TIMEOUT_MS) || 30 * 60 * 1000;
 
 const MAIN_MENU =
   "Welcome to Sweet Crumbs! How can I help you today?\n[BUTTONS: Order now | Other Services]";
@@ -94,10 +84,7 @@ async function route(phone, text, t, s) {
   // ---- global commands ----
   if (HUMAN.includes(t)) {
     const orderRef = (s.draft && s.draft.lastOrder) || "";
-    await storage.openHandoff(
-      phone,
-      orderRef ? `Order ${orderRef}` : "Asked for the shop owner",
-    );
+    await storage.openHandoff(phone, orderRef ? `Order ${orderRef}` : "Asked for the shop owner");
     await notifyOwner(
       `Customer needs a human\nPhone: +${phone}${orderRef ? `\nLast order: ${orderRef}` : ""}\nReply from the dashboard: ${dashboardLink() || "(open /admin/dashboard)"}`,
     );
@@ -161,12 +148,14 @@ async function route(phone, text, t, s) {
     await save("o_flavour", {});
     return PROMPTS.o_flavour();
   }
+  if (t === "cancel order") return startOrderLookup(phone, "cancel", save);
   if (t === "track my order" || t === "request an invoice") {
-    return startOrderLookup(
-      phone,
-      t === "track my order" ? "track" : "invoice",
-      save,
-    );
+    return startOrderLookup(phone, t === "track my order" ? "track" : "invoice", save);
+  }
+
+  // A tap on an older order list (or a typed Order ID) after the list was already used.
+  if (s.state === "idle" && /^\s*O-\d+\s*$/i.test(text)) {
+    return flows.x_id(phone, text, t, { ...s, draft: { kind: (s.draft && s.draft.kind) || "track" } }, save);
   }
 
   // ---- stateful flows ----
@@ -187,8 +176,7 @@ async function askLlm(phone, text) {
   try {
     let history = await storage.getHistory(phone);
     const last = history[history.length - 1];
-    if (last && last.role === "user" && last.text === text)
-      history = history.slice(0, -1); // asked separately below
+    if (last && last.role === "user" && last.text === text) history = history.slice(0, -1); // asked separately below
     const raw = await llm.ask(history, text);
     if (!raw) return null;
     const clean = raw
@@ -207,36 +195,39 @@ const ORDER_LIST_MAX = 9; // a WhatsApp list holds 10 rows; one is kept for "Can
 
 // Shows the customer's own orders that are still in progress, so they pick one instead of typing an Order ID.
 async function startOrderLookup(phone, kind, save) {
-  const orders = await storage.listOrdersByPhone(phone, ORDER_LIST_MAX);
+  let orders = await storage.listOrdersByPhone(phone, ORDER_LIST_MAX);
+  if (kind === "cancel") orders = orders.filter(canCancel); // only unpaid, not already cancelled
   if (!orders.length) {
-    await save("idle", {});
-    return "You have no active orders right now. (Orders that were picked up or delivered are not listed.)\n[BUTTONS: Place an Order | Main menu]";
+    await save("idle", { kind });
+    return kind === "cancel"
+      ? "You have no orders that can be cancelled here. (Paid or already cancelled orders can't be cancelled in chat - type HUMAN to reach the shop owner.)\n[BUTTONS: Main menu | Talk to Shop Owner]"
+      : "You have no active orders right now. (Orders that were picked up or delivered are not listed.)\n[BUTTONS: Place an Order | Main menu]";
   }
   if (orders.length === 1) return showOrder(phone, orders[0], kind, save); // nothing to choose between
   await save("x_id", { kind });
-  const ask =
-    kind === "invoice"
-      ? "Which order do you need the invoice for?"
-      : "Which order do you want to track?";
-    return `${ask}\n[LIST: Choose Order | ${orders.map((o) => o.order_id).join(" | ")} | Cancel]`;
+  const ask = { invoice: "Which order do you need the invoice for?", cancel: "Which order do you want to cancel?" }[kind] || "Which order do you want to track?";
+  return `${ask}\n[LIST: Choose Order | ${orders.map((o) => o.order_id).join(" | ")} | Cancel]`;
 }
 
+const canCancel = (o) => o.payment_status === "Pending" && o.order_status !== "Cancelled";
+
 async function showOrder(phone, order, kind, save) {
+  if (kind === "cancel") {
+    if (!canCancel(order)) {
+      await save("idle", { kind });
+      return `Order ${order.order_id} can't be cancelled here (it is already paid or cancelled). Please type HUMAN to reach the shop owner.\n[BUTTONS: Main menu | Talk to Shop Owner]`;
+    }
+    await storage.saveSession(phone, { state: "cancel_confirm", draft: { orderId: order.order_id, kind } });
+    return `Do you want to cancel order ${order.order_id}?\n[BUTTONS: Yes, cancel it | Keep my order]`;
+  }
   if (kind === "invoice") {
-    await save("idle", {});
+    await save("idle", { kind });
     return `INVOICE ${order.order_id}\nCustomer: ${order.name}\nItem: ${order.flavour}, ${order.size} x ${order.qty}\nTotal: ${rs(order.total)}\nPayment: ${order.payment_status}\nDate & Time: ${order.required_at}\nReceive: ${order.receive}${order.receive === "Pickup" && pickupText() ? "\n" + pickupText() : ""}\n[BUTTONS: Main menu | Track My Order]`;
   }
-  const canCancel =
-    order.payment_status === "Pending" && order.order_status !== "Cancelled";
-  await storage.saveSession(phone, {
-    state: "idle",
-    draft: { lastOrder: order.order_id },
-  });
+  await storage.saveSession(phone, { state: "idle", draft: { lastOrder: order.order_id, kind } });
   return (
     `Order ${order.order_id}\nOrder status: ${order.order_status}\nPayment: ${order.payment_status}\nDelivery: ${order.delivery_status}\nTotal: ${rs(order.total)}\n` +
-    (canCancel
-      ? "[BUTTONS: Cancel this order | Main menu]"
-      : "[BUTTONS: Main menu | Talk to Shop Owner]")
+    (canCancel(order) ? "[BUTTONS: Cancel this order | Main menu]" : "[BUTTONS: Main menu | Talk to Shop Owner]")
   );
 }
 
@@ -378,9 +369,7 @@ const flows = {
     await storage.setPaymentLink(order.order_id, link.url);
     return (
       `Order confirmed! Your Order ID is ${order.order_id}.\nTotal: ${rs(order.total)}\nPay here: ${link.url}\nPayment shows as Pending until the shop owner verifies it.` +
-      (order.receive === "Pickup" && pickupText()
-        ? `\n\n${pickupText()}`
-        : "") +
+      (order.receive === "Pickup" && pickupText() ? `\n\n${pickupText()}` : "") +
       (link.test ? "\n(Test link - Razorpay keys not set)" : "") +
       "\n[BUTTONS: Track My Order | Main menu]"
     );
@@ -392,10 +381,7 @@ const flows = {
     const m = text.match(/O-\d+/i);
     const order = m ? await storage.getOrder(m[0].toUpperCase()) : null;
     if (!order || order.phone !== phone) {
-      return (
-        "I couldn't find that order on this number.\n" +
-        (await startOrderLookup(phone, s.draft.kind, save))
-      );
+      return "I couldn't find that order on this number.\n" + (await startOrderLookup(phone, s.draft.kind, save));
     }
     return showOrder(phone, order, s.draft.kind, save);
   },
@@ -439,38 +425,24 @@ async function handleMessage(phone, rawText) {
   await storage.touchContact(phone);
   let reply;
   const handoff = await storage.getHandoff(phone);
-  const paused =
-    !!handoff &&
-    handoff.status === "open" &&
-    Date.now() - handoff.requestedAt < HANDOFF_MAX_MS;
-  if (
-    paused &&
-    !HUMAN.includes(t) &&
-    !RESUME.includes(t) &&
-    t !== "stop" &&
-    t !== "unsubscribe"
-  ) {
-    // A person is handling this customer: stay silent and tell the owner a message arrived.
-    await notifyOwner(
-      `New message from +${phone} (waiting for a human):\n"${text.slice(0, 300)}"\n${dashboardLink()}`,
-    );
-    return null;
-  }
-  if (paused && RESUME.includes(t)) await storage.resolveHandoff(phone);
+const paused =
+  !!handoff && handoff.status === "open" && Date.now() - handoff.requestedAt < HANDOFF_MAX_MS;
+if (paused && !HUMAN.includes(t) && !RESUME.includes(t) && t !== "stop" && t !== "unsubscribe") {
+  // A person is handling this customer: stay silent and tell the owner a message arrived.
+  await notifyOwner(
+    `New message from +${phone} (waiting for a human):\n"${text.slice(0, 300)}"\n${dashboardLink()}`,
+  );
+  return null;
+}
+if (paused && RESUME.includes(t)) await storage.resolveHandoff(phone);
   if (t === "stop" || t === "unsubscribe") {
     await storage.setOptOut(phone, true);
     reply =
       "You have been unsubscribed from promotional messages. Reply START anytime to subscribe again.\n[BUTTONS: Main menu | Place an Order]";
   } else {
     if (t === "start") await storage.setOptOut(phone, false);
-    const idleMs =
-      before && before.lastInboundAt ? Date.now() - before.lastInboundAt : 0;
-    if (
-      s.state !== "idle" &&
-      idleMs > sessionTimeoutMs() &&
-      !RESUME.includes(t) &&
-      !HUMAN.includes(t)
-    ) {
+    const idleMs = before && before.lastInboundAt ? Date.now() - before.lastInboundAt : 0;
+    if (s.state !== "idle" && idleMs > sessionTimeoutMs() && !RESUME.includes(t) && !HUMAN.includes(t)) {
       // Stuck mid-order and gone quiet: reset so an old answer is not read as the next step.
       await storage.saveSession(phone, { state: "idle", draft: {} });
       reply =
@@ -487,9 +459,4 @@ async function handleMessage(phone, rawText) {
   return reply;
 }
 
-module.exports = {
-  handle: handleMessage,
-  MAIN_MENU,
-  PAST_DATE,
-  HANDOFF_MAX_MS,
-};
+module.exports = { handle: handleMessage, MAIN_MENU, PAST_DATE, HANDOFF_MAX_MS };
