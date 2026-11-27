@@ -214,17 +214,11 @@ async function startOrderLookup(phone, kind, save) {
   }
   if (orders.length === 1) return showOrder(phone, orders[0], kind, save); // nothing to choose between
   await save("x_id", { kind });
-  const lines = orders
-    .map(
-      (o) =>
-        `${o.order_id} - ${o.flavour}, ${o.size} x ${o.qty} - ${o.order_status}`,
-    )
-    .join("\n");
   const ask =
     kind === "invoice"
       ? "Which order do you need the invoice for?"
       : "Which order do you want to track?";
-  return `${ask}\n${lines}\n[LIST: Choose Order | ${orders.map((o) => o.order_id).join(" | ")} | Cancel]`;
+    return `${ask}\n[LIST: Choose Order | ${orders.map((o) => o.order_id).join(" | ")} | Cancel]`;
 }
 
 async function showOrder(phone, order, kind, save) {
