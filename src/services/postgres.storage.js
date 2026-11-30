@@ -668,6 +668,13 @@ async function deleteConversation(phone) {
 }
 
 // A customer's orders that are still in progress. Picked-up / delivered orders are hidden (kept in the database).
+async function listOrdersBetween(fromIso, toIso) {
+  const r = await query(
+    "SELECT * FROM orders WHERE created_at >= $1 AND created_at < $2 ORDER BY n",
+    [String(fromIso), String(toIso)],
+  );
+  return r.rows;
+}
 async function listOrdersByPhone(phone, limit = 9) {
   const r = await query(
     "SELECT * FROM orders WHERE phone = $1 AND order_status != 'Completed' AND COALESCE(delivery_status, '') NOT IN ('Picked Up', 'Delivered') ORDER BY n DESC LIMIT $2",

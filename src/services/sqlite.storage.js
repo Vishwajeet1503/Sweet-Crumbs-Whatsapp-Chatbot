@@ -535,6 +535,13 @@ function deleteConversation(phone) {
 }
 
 // A customer's orders that are still in progress. Picked-up / delivered orders are hidden (kept in the database).
+function listOrdersBetween(fromIso, toIso) {
+  return d()
+    .prepare(
+      "SELECT * FROM orders WHERE created_at >= ? AND created_at < ? ORDER BY n",
+    )
+    .all(String(fromIso), String(toIso));
+}
 function listOrdersByPhone(phone, limit = 9) {
   return d()
     .prepare(
@@ -597,6 +604,7 @@ module.exports = {
   getContact,
   setOptOut,
   listOrders,
+  listOrdersBetween,
   listOrdersByPhone,
   setOrderField,
   openHandoff,

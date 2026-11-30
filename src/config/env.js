@@ -15,6 +15,12 @@ const config = {
     mapLink: (process.env.SHOP_MAP_LINK || "").trim(),
     hours: (process.env.SHOP_HOURS || "").trim(),
   },
+  ownerPhone: (() => {
+    const d = String(process.env.OWNER_PHONE || "").replace(/\D/g, "");
+    return d.length === 10 ? "91" + d : d;
+  })(),
+  cronSecret: process.env.CRON_SECRET || "",
+  tzOffsetMin: Number(process.env.TZ_OFFSET_MIN || 330), // 330 = India (UTC+5:30)
   appSecret: process.env.APP_SECRET || "",
   graphVersion: process.env.GRAPH_API_VERSION || "v25.0",
   requireSignature: bool(process.env.REQUIRE_SIGNATURE, true),

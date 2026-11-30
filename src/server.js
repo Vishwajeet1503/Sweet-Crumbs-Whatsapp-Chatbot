@@ -4,6 +4,7 @@ const storage = require("./services/storage.service");
 const webhookRoutes = require("./routes/webhook.routes");
 const adminRoutes = require("./routes/admin.routes");
 const razorpayRoutes = require("./routes/razorpay.routes");
+const cronRoutes = require("./routes/cron.routes");
 const logger = require("./utils/logger");
 
 function createApp() {
@@ -31,6 +32,7 @@ function createApp() {
   app.use("/webhook", webhookRoutes);
   app.use("/admin", adminRoutes);
   app.use("/razorpay", razorpayRoutes);
+  app.use("/cron", cronRoutes);
   app.use((err, _req, res, _next) => {
     logger.error("http error", { path: _req.path, error: err.message });
     console.error(
@@ -40,11 +42,9 @@ function createApp() {
       err.stack || err.message,
     );
     const bad = err.type === "entity.parse.failed" || err.status === 400;
-    res
-      .status(bad ? 400 : 500)
-      .json({
-        error: bad ? "Bad request." : "Server error. Check the Vercel logs.",
-      });
+    res.status(bad ? 400 : 500).json({
+      error: bad ? "Bad request." : "Server error. Check the Vercel logs.",
+    });
   });
   return app;
 }
