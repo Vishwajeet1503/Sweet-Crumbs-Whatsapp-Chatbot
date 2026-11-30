@@ -736,6 +736,7 @@ module.exports = {
   getContact,
   setOptOut,
   listOrders,
+  listOrdersBetween,
   listOrdersByPhone,
   setOrderField,
   openHandoff,
